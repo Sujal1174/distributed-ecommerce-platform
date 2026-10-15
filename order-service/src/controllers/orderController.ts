@@ -1,6 +1,7 @@
 import { Response } from "express";
 import { PrismaClient } from "@prisma/client";
 import Stripe from "stripe";
+import { validationResult } from "express-validator";
 import { AuthRequest, CreateOrderBody, ORDER_STATUS_FLOW } from "../types";
 import { publishEvent } from "../utils/rabbitmq";
 import { generateInvoice } from "../utils/invoice";
@@ -11,20 +12,70 @@ const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 const stripe = stripeKey.startsWith("sk_live") || stripeKey.startsWith("sk_test_") && !stripeKey.includes("placeholder")
   ? new Stripe(stripeKey)
   : null;
+const checkoutMode = process.env.CHECKOUT_MODE || "stripe";
+
+export const getCheckoutConfig = (_req: AuthRequest, res: Response) =>
+  res.json({ mode: checkoutMode === "demo" ? "demo" : "stripe" });
 
 export const createOrder = async (req: AuthRequest, res: Response) => {
-  const { items, shippingAddress, paymentMethod } = req.body as CreateOrderBody;
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+  const { items: requestedItems, shippingAddress, paymentMethod } = req.body as CreateOrderBody;
+  if (paymentMethod !== checkoutMode || !["demo", "stripe"].includes(paymentMethod)) {
+    return res.status(400).json({ error: "Payment method unavailable" });
+  }
+  if (paymentMethod === "stripe" && !stripe) {
+    return res.status(503).json({ error: "Stripe is not configured" });
+  }
 
-  const subtotal = items.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  );
+  if (new Set(requestedItems.map((item) => item.productId)).size !== requestedItems.length) {
+    return res.status(400).json({ error: "Duplicate product IDs are not allowed" });
+  }
+
+  // Product service owns prices and stock. Never trust the cart's values alone.
+  const productBase = (process.env.PRODUCT_SERVICE_URL || "http://localhost:3002").replace(/\/$/, "");
+  type CheckoutProduct = { id: string; name: string; price: number; stock: number; images: string[] };
+  let catalog: (CheckoutProduct | null)[];
+  try {
+    catalog = await Promise.all(requestedItems.map(async ({ productId }) => {
+      const response = await fetch(`${productBase}/products/${encodeURIComponent(productId)}/checkout`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error(`Catalog lookup returned ${response.status}`);
+      const product = await response.json() as CheckoutProduct;
+      if (product.id !== productId || typeof product.name !== "string" ||
+          !Number.isFinite(product.price) || product.price < 0 || !Number.isSafeInteger(product.stock) ||
+          !Array.isArray(product.images)) throw new Error("Invalid checkout product data");
+      return product;
+    }));
+  } catch (error) {
+    logger.error("Unable to validate order against product service", error);
+    return res.status(503).json({ error: "Product service unavailable; retry later" });
+  }
+  const items: CreateOrderBody["items"] = [];
+  for (let i = 0; i < requestedItems.length; i++) {
+    const requested = requestedItems[i];
+    const product = catalog[i];
+    if (!product) return res.status(404).json({ error: "Product not found" });
+    if (requested.quantity > product.stock) return res.status(409).json({ error: "Insufficient stock" });
+    if (Math.round(requested.price * 100) !== Math.round(product.price * 100)) {
+      return res.status(409).json({ error: "Product price changed; refresh cart" });
+    }
+    items.push({ productId: product.id, name: product.name, price: product.price,
+      quantity: requested.quantity, image: product.images[0] });
+  }
+
+  const subtotalCents = items.reduce((sum, item) => sum + Math.round(item.price * 100) * item.quantity, 0);
+  if (!Number.isSafeInteger(subtotalCents)) return res.status(400).json({ error: "Order total exceeds supported amount" });
+  const subtotal = subtotalCents / 100;
   const shipping = subtotal > 100 ? 0 : 10;
-  const total = subtotal + shipping;
+  const total = (subtotalCents + shipping * 100) / 100;
 
   const order = await prisma.order.create({
     data: {
       userId: req.user!.id,
+      customerEmail: req.user!.email,
       subtotal,
       shipping,
       total,
@@ -50,37 +101,41 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
         metadata: { orderId: order.id },
       });
 
-      await prisma.order.update({
+      const updatedOrder = await prisma.order.update({
         where: { id: order.id },
         data: { paymentIntentId: paymentIntent.id },
+        include: { items: true },
       });
 
       await publishEvent("order.created", {
         orderId: order.id,
         userId: req.user!.id,
+        customerEmail: req.user!.email,
         total,
         items,
       });
 
       logger.info(`Order created with Stripe: ${order.id}`);
       return res.status(201).json({
-        order,
+        order: updatedOrder,
         clientSecret: paymentIntent.client_secret,
       });
     } catch (stripeError) {
-      logger.error("Stripe payment failed, order created without payment:", stripeError);
+      logger.error("Stripe payment initialization failed:", stripeError);
+      return res.status(502).json({ error: "Unable to initialize Stripe payment", orderId: order.id });
     }
   }
 
   await publishEvent("order.created", {
     orderId: order.id,
     userId: req.user!.id,
+    customerEmail: req.user!.email,
     total,
     items,
   });
 
   logger.info(`Order created: ${order.id}`);
-  return res.status(201).json({ order });
+  return res.status(201).json({ order, paymentMode: "demo" });
 };
 
 export const getOrders = async (req: AuthRequest, res: Response) => {
@@ -154,8 +209,9 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
 
   const updateData: any = { status };
 
-  if (status === "paid" || status === "confirmed") {
-    updateData.paidAt = new Date();
+  // Fulfillment status is not proof of payment; only the payment webhook sets paidAt.
+  if (status === "confirmed" && (checkoutMode !== "demo" || order.paymentIntentId) && !order.paidAt) {
+    return res.status(409).json({ error: "Payment has not been confirmed" });
   }
 
   if (status === "shipped") {
@@ -183,6 +239,7 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
     await publishEvent(eventMap[status], {
       orderId: id,
       userId: order.userId,
+      customerEmail: order.customerEmail,
       status,
       trackingNumber: updated.trackingNumber,
       estimatedDelivery: updated.estimatedDelivery,
@@ -200,6 +257,7 @@ export const getOrderTracking = async (req: AuthRequest, res: Response) => {
     where: { id },
     select: {
       id: true,
+      userId: true,
       status: true,
       trackingNumber: true,
       estimatedDelivery: true,
@@ -212,11 +270,12 @@ export const getOrderTracking = async (req: AuthRequest, res: Response) => {
     return res.status(404).json({ error: "Order not found" });
   }
 
-  if (req.user!.role !== "ADMIN" && order.id !== id) {
+  if (req.user!.role !== "ADMIN" && order.userId !== req.user!.id) {
     return res.status(403).json({ error: "Access denied" });
   }
 
-  return res.json(order);
+  const { userId, ...tracking } = order;
+  return res.json(tracking);
 };
 
 export const downloadInvoice = async (req: AuthRequest, res: Response) => {
@@ -256,7 +315,7 @@ export const downloadInvoice = async (req: AuthRequest, res: Response) => {
 };
 
 export const stripeWebhook = async (req: AuthRequest, res: Response) => {
-  if (!stripe) {
+  if (!stripe || checkoutMode !== "stripe") {
     return res.status(400).json({ error: "Stripe not configured" });
   }
 
@@ -278,12 +337,12 @@ export const stripeWebhook = async (req: AuthRequest, res: Response) => {
     const orderId = paymentIntent.metadata.orderId;
 
     if (orderId) {
-      await prisma.order.update({
+      const order = await prisma.order.update({
         where: { id: orderId },
         data: { status: "confirmed", paidAt: new Date() },
       });
 
-      await publishEvent("payment.confirmed", { orderId });
+      await publishEvent("payment.confirmed", { orderId, userId: order.userId, customerEmail: order.customerEmail });
       logger.info(`Payment confirmed for order ${orderId}`);
     }
   }

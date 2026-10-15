@@ -30,6 +30,22 @@ const retryWithBackoff = async <T>(
   throw new Error("All retries exhausted");
 };
 
+const deliver = async (type: string, data: OrderEvent, subject: string, html: string) => {
+  if (!data.customerEmail || !/^[^\s@]+@[^\s@]+$/.test(data.customerEmail)) {
+    logger.warn(`No valid recipient for ${type}: ${data.orderId}`);
+    return;
+  }
+  const email = data.customerEmail;
+  let status: "sent" | "failed" = "sent";
+  try {
+    await retryWithBackoff(() => sendEmail(email, subject, html));
+  } catch (error) {
+    status = "failed";
+    logger.error(`Email delivery failed for ${type}: ${data.orderId}`, error);
+  }
+  await NotificationModel.create({ type, email, subject, html, metadata: data, status });
+};
+
 const handleOrderCreated = async (data: OrderEvent) => {
   logger.info(`Processing order.created: ${data.orderId}`);
 
@@ -39,23 +55,7 @@ const handleOrderCreated = async (data: OrderEvent) => {
     items: data.items || [],
   });
 
-  await retryWithBackoff(async () => {
-    await sendEmail(
-      "customer@example.com",
-      `Order Confirmed - #${data.orderId}`,
-      html
-    );
-    return true;
-  });
-
-  await NotificationModel.create({
-    type: "order.created",
-    email: "customer@example.com",
-    subject: `Order Confirmed - #${data.orderId}`,
-    html,
-    metadata: data,
-    status: "sent",
-  });
+  await deliver("order.created", data, `Order Received - #${data.orderId}`, html);
 };
 
 const handlePaymentConfirmed = async (data: OrderEvent) => {
@@ -63,23 +63,7 @@ const handlePaymentConfirmed = async (data: OrderEvent) => {
 
   const html = paymentConfirmedTemplate({ orderId: data.orderId });
 
-  await retryWithBackoff(async () => {
-    await sendEmail(
-      "customer@example.com",
-      `Payment Confirmed - #${data.orderId}`,
-      html
-    );
-    return true;
-  });
-
-  await NotificationModel.create({
-    type: "payment.confirmed",
-    email: "customer@example.com",
-    subject: `Payment Confirmed - #${data.orderId}`,
-    html,
-    metadata: data,
-    status: "sent",
-  });
+  await deliver("payment.confirmed", data, `Payment Confirmed - #${data.orderId}`, html);
 };
 
 const handleOrderShipped = async (data: OrderEvent) => {
@@ -91,23 +75,7 @@ const handleOrderShipped = async (data: OrderEvent) => {
     estimatedDelivery: data.estimatedDelivery || "",
   });
 
-  await retryWithBackoff(async () => {
-    await sendEmail(
-      "customer@example.com",
-      `Your Order Has Shipped - #${data.orderId}`,
-      html
-    );
-    return true;
-  });
-
-  await NotificationModel.create({
-    type: "order.shipped",
-    email: "customer@example.com",
-    subject: `Your Order Has Shipped - #${data.orderId}`,
-    html,
-    metadata: data,
-    status: "sent",
-  });
+  await deliver("order.shipped", data, `Your Order Has Shipped - #${data.orderId}`, html);
 };
 
 const handleOrderDelivered = async (data: OrderEvent) => {
@@ -115,23 +83,7 @@ const handleOrderDelivered = async (data: OrderEvent) => {
 
   const html = orderDeliveredTemplate({ orderId: data.orderId });
 
-  await retryWithBackoff(async () => {
-    await sendEmail(
-      "customer@example.com",
-      `Order Delivered - #${data.orderId}`,
-      html
-    );
-    return true;
-  });
-
-  await NotificationModel.create({
-    type: "order.delivered",
-    email: "customer@example.com",
-    subject: `Order Delivered - #${data.orderId}`,
-    html,
-    metadata: data,
-    status: "sent",
-  });
+  await deliver("order.delivered", data, `Order Delivered - #${data.orderId}`, html);
 };
 
 export const startConsumer = async () => {
@@ -164,11 +116,9 @@ export const startConsumer = async () => {
     if (!msg) return;
 
     const routingKey = msg.fields.routingKey;
-    const data: OrderEvent = JSON.parse(msg.content.toString());
-
-    logger.info(`Received event: ${routingKey}`, data);
-
     try {
+      const data: OrderEvent = JSON.parse(msg.content.toString());
+      logger.info(`Received event: ${routingKey}`, { orderId: data.orderId });
       const handler = handlers[routingKey];
       if (handler) {
         await handler(data);
@@ -176,7 +126,9 @@ export const startConsumer = async () => {
       channel.ack(msg);
     } catch (error) {
       logger.error(`Error processing ${routingKey}:`, error);
-      channel.nack(msg, false, true);
+      // Do not create an endless immediate requeue loop. Delivery failures
+      // are recorded above; a durable retry/DLQ strategy is future work.
+      channel.nack(msg, false, false);
     }
   });
 

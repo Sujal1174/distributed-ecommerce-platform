@@ -6,6 +6,8 @@
 
 A modern, scalable e-commerce platform built with microservices architecture. Each service is independently deployable, has its own database, and communicates via REST APIs and message queuing.
 
+This fork is being stabilized and extended as a distributed-systems portfolio project. The local Docker Compose configuration uses **unpaid demo checkout** and MailHog; it does not process card payments. See [Phase 1 baseline](docs/phase-1-baseline.md) for verified functionality, changes, regression commands and known limitations. Original project: [andrelima28439/ecommerce-microservices](https://github.com/andrelima28439/ecommerce-microservices), MIT license.
+
 ---
 
 ## Architecture Overview
@@ -39,6 +41,7 @@ graph TB
     NEXT --> AUTH
     NEXT --> PROD
     NEXT --> ORDER
+    ORDER --> PROD
 
     AUTH --> PG
     PROD --> PG
@@ -82,12 +85,14 @@ sequenceDiagram
 
     U->>F: Checkout
     F->>O: POST /orders (JWT)
+    O->>P: Retrieve current price and stock
+    P-->>O: Product data
     O->>O: Create order (PostgreSQL)
-    O->>O: Process payment (Stripe)
+    Note over O: Demo checkout creates an unpaid order
     O->>R: Publish order.created
     O-->>F: Order created
     R->>N: Consume order.created
-    N->>N: Send email notification
+    N->>N: Send local email via MailHog
     F-->>U: Redirect to order page
 ```
 
@@ -142,6 +147,7 @@ erDiagram
     Order {
         uuid id PK
         string userId
+        string customerEmail
         float total
         float subtotal
         float shipping
@@ -205,13 +211,14 @@ cd ecommerce-microservices
 # 2. Start everything (10 containers)
 docker compose up --build -d
 
-# 3. Seed initial data (admin user, categories, products)
-docker exec ecommerce-postgres psql -U ecommerce -d ecommerce_auth \
-  -c "UPDATE \"User\" SET role='ADMIN' WHERE email='admin@test.com';"
+# 3. On a fresh database only, seed sample categories and products
+docker compose exec product-service npm run seed
 
 # 4. Access the platform
-open http://localhost:3000
+# Open http://localhost:3000 in your browser
 ```
+
+The seed uses upserts: running it again can overwrite matching product prices and stock. Do not run it against a populated database without reviewing the changes first. Creating an ordinary account does not grant administrator access.
 
 ### Manual Start (without Docker)
 

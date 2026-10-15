@@ -16,6 +16,8 @@ export default function AdminPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [error, setError] = useState("");
   const [form, setForm] = useState({
     name: "",
     slug: "",
@@ -31,12 +33,12 @@ export default function AdminPage() {
       router.push("/");
       return;
     }
-    loadData();
+    if (user?.role === "ADMIN") void loadData().catch(() => setError("Unable to load products."));
   }, [user, loading, router]);
 
   const loadData = async () => {
     const [prodRes, catRes] = await Promise.all([
-      productApi.get("/products", { params: { limit: 50 } }),
+      productApi.get("/products", { params: { limit: 100 } }),
       productApi.get("/categories"),
     ]);
     setProducts(prodRes.data.products);
@@ -45,41 +47,52 @@ export default function AdminPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError("");
     try {
-      await productApi.post("/products", {
+      const payload = {
         ...form,
         price: parseFloat(form.price),
         stock: parseInt(form.stock, 10),
-      });
+      };
+      if (editingId) await productApi.put(`/products/${editingId}`, payload);
+      else await productApi.post("/products", payload);
       setShowForm(false);
+      setEditingId(null);
       setForm({ name: "", slug: "", description: "", price: "", stock: "", categoryId: "", featured: false });
-      loadData();
-    } catch {}
+      await loadData();
+    } catch { setError("Unable to save product. Check the fields and try again."); }
+  };
+
+  const handleEdit = (product: Product) => {
+    setEditingId(product.id);
+    setForm({ name: product.name, slug: product.slug, description: product.description, price: String(product.price), stock: String(product.stock), categoryId: product.categoryId, featured: product.featured });
+    setShowForm(true);
   };
 
   const handleDelete = async (id: string) => {
     if (!confirm("Are you sure?")) return;
     try {
       await productApi.delete(`/products/${id}`);
-      loadData();
-    } catch {}
+      await loadData();
+    } catch { setError("Unable to delete product."); }
   };
 
-  if (loading) return null;
+  if (loading || user?.role !== "ADMIN") return null;
 
   return (
     <div className="container mx-auto px-4 py-8">
       <div className="flex items-center justify-between mb-8">
         <h1 className="text-3xl font-bold">Admin Dashboard</h1>
-        <Button onClick={() => setShowForm(!showForm)}>
+        <Button onClick={() => { setShowForm(!showForm); setEditingId(null); setForm({ name: "", slug: "", description: "", price: "", stock: "", categoryId: "", featured: false }); }}>
           {showForm ? "Cancel" : "Add Product"}
         </Button>
       </div>
+      {error && <p role="alert" className="text-sm text-red-600 mb-4">{error}</p>}
 
       {showForm && (
         <Card className="mb-8">
           <CardHeader>
-            <CardTitle>New Product</CardTitle>
+            <CardTitle>{editingId ? "Edit Product" : "New Product"}</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleCreate} className="space-y-4">
@@ -143,7 +156,7 @@ export default function AdminPage() {
                 />
                 Featured product
               </label>
-              <Button type="submit">Create Product</Button>
+              <Button type="submit">{editingId ? "Save Changes" : "Create Product"}</Button>
             </form>
           </CardContent>
         </Card>
@@ -166,9 +179,10 @@ export default function AdminPage() {
                     {formatPrice(product.price)} - Stock: {product.stock}
                   </span>
                 </div>
-                <Button variant="destructive" size="sm" onClick={() => handleDelete(product.id)}>
-                  Delete
-                </Button>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={() => handleEdit(product)}>Edit</Button>
+                  <Button variant="destructive" size="sm" onClick={() => handleDelete(product.id)}>Delete</Button>
+                </div>
               </div>
             ))}
           </div>

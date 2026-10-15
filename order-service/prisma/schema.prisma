@@ -10,6 +10,7 @@ datasource db {
 model Order {
   id              String   @id @default(uuid())
   userId          String
+  customerEmail   String?
   items           OrderItem[]
   total           Float
   subtotal        Float

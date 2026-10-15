@@ -139,7 +139,15 @@ export const updateProfile = async (req: AuthRequest, res: Response) => {
     return res.status(400).json({ errors: errors.array() });
   }
 
-  const data = req.body as ProfileBody;
+  // A TypeScript assertion cannot remove unexpected properties at runtime.
+  // Only explicitly allowed profile fields may reach Prisma.
+  const allowedFields = ["name", "phone", "address", "avatar"];
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      Object.keys(req.body).some((key) => !allowedFields.includes(key))) {
+    throw new AppError("Unsupported profile field", 400);
+  }
+  const { name, phone, address, avatar } = req.body as ProfileBody;
+  const data: ProfileBody = { name, phone, address, avatar };
 
   const user = await prisma.user.update({
     where: { id: req.user!.id },

@@ -119,6 +119,8 @@ services:
     ports:
       - "3003:3003"
     environment:
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      CHECKOUT_MODE: demo
       DATABASE_URL: postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_orders
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_placeholder}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-whsec_placeholder}
@@ -139,6 +141,9 @@ services:
     environment:
       RABBITMQ_URL: amqp://ecommerce:ecommerce123@rabbitmq:5672
       RESEND_API_KEY: ${RESEND_API_KEY:-re_placeholder}
+      EMAIL_TRANSPORT: smtp
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
       MONGODB_URI: mongodb://ecommerce:ecommerce123@mongodb:27017/ecommerce?authSource=admin
       FROM_EMAIL: noreply@ecommerce.com
     depends_on:

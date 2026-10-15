@@ -1,6 +1,7 @@
 export interface OrderEvent {
   orderId: string;
   userId: string;
+  customerEmail?: string | null;
   total?: number;
   items?: { name: string; price: number; quantity: number }[];
   status?: string;

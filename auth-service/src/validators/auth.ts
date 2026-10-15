@@ -14,9 +14,10 @@ export const loginValidation = [
 ];
 
 export const profileValidation = [
-  body("name").optional().trim().notEmpty().withMessage("Name cannot be empty"),
-  body("phone").optional().trim(),
-  body("address").optional().trim(),
+  body("name").optional().isString().bail().trim().notEmpty().withMessage("Name cannot be empty"),
+  body("phone").optional().isString().bail().trim(),
+  body("address").optional().isString().bail().trim(),
+  body("avatar").optional().isString(),
 ];
 
 export const forgotPasswordValidation = [

@@ -5,7 +5,7 @@ on:
     branches: [main, develop]
 
 jobs:
-  lint-and-typecheck:
+  build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -22,6 +22,11 @@ jobs:
         working-directory: ${{ matrix.service }}
         run: npm install
 
-      - name: Type check
+      - name: Generate Prisma client
+        if: matrix.service == 'auth-service' || matrix.service == 'product-service' || matrix.service == 'order-service'
         working-directory: ${{ matrix.service }}
-        run: npx tsc --noEmit || true
+        run: npx prisma generate
+
+      - name: Build and type check
+        working-directory: ${{ matrix.service }}
+        run: npm run build

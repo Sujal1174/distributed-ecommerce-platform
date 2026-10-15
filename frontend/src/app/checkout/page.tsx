@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import axios from "axios";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/contexts/CartContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -16,6 +17,13 @@ export default function CheckoutPage() {
   const { user } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    orderApi.get("/checkout/config")
+      .then(({ data }) => setDemoEnabled(data.mode === "demo"))
+      .catch(() => setError("Checkout is temporarily unavailable."));
+  }, []);
   const [form, setForm] = useState({
     street: "",
     city: "",
@@ -48,7 +56,9 @@ export default function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!demoEnabled || loading) return;
     setLoading(true);
+    setError("");
 
     try {
       const { data } = await orderApi.post("/orders", {
@@ -60,13 +70,14 @@ export default function CheckoutPage() {
           image: item.image,
         })),
         shippingAddress: form,
-        paymentMethod: "stripe",
+        paymentMethod: "demo",
       });
 
       clearCart();
       router.push(`/account/orders/${data.order.id}`);
     } catch (err) {
       console.error("Checkout failed:", err);
+      setError(axios.isAxiosError(err) ? err.response?.data?.error || "Checkout failed. Please check your cart and try again." : "Checkout failed. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -122,8 +133,10 @@ export default function CheckoutPage() {
             </CardContent>
           </Card>
 
-          <Button type="submit" size="lg" className="w-full" disabled={loading}>
-            {loading ? "Processing..." : `Pay ${formatPrice(total + shipping)}`}
+          {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+          <p className="text-sm text-muted-foreground">{demoEnabled ? "Demo checkout: no money will be charged." : "Demo checkout is unavailable. Card payments are not enabled in this storefront."}</p>
+          <Button type="submit" size="lg" className="w-full" disabled={loading || !demoEnabled}>
+            {loading ? "Processing..." : "Place demo order"}
           </Button>
         </form>
 

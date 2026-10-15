@@ -1,4 +1,4 @@
-import { Response } from "express";
+import { Request, Response } from "express";
 import { PrismaClient } from "@prisma/client";
 import { AuthRequest, ProductQuery } from "../types";
 import { getCache, setCache, clearCache } from "../utils/cache";
@@ -7,6 +7,22 @@ import { uploadToCloudinary } from "../utils/cloudinary";
 import { logger } from "../utils/logger";
 
 const prisma = new PrismaClient();
+
+// Checkout needs current database values rather than cached catalog/review data.
+export const getCheckoutProduct = async (req: Request, res: Response) => {
+  try {
+    const product = await prisma.product.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, name: true, price: true, stock: true, images: true },
+    });
+    if (!product) return res.status(404).json({ error: "Product not found" });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(product);
+  } catch (error) {
+    logger.error("Checkout product lookup failed", error);
+    return res.status(503).json({ error: "Product data unavailable" });
+  }
+};
 
 export const getProducts = async (req: AuthRequest, res: Response) => {
   const {
@@ -127,16 +143,17 @@ export const createProduct = async (req: AuthRequest, res: Response) => {
       slug,
       description,
       price: parseFloat(price),
-      comparePrice: comparePrice ? parseFloat(comparePrice) : null,
+      comparePrice: comparePrice === undefined || comparePrice === null ? null : parseFloat(comparePrice),
       stock: parseInt(stock, 10),
       categoryId,
-      featured: featured === "true",
+      featured: featured === true || featured === "true",
       images,
     },
     include: { category: true },
   });
 
   await clearCache("products:*");
+  await clearCache("categories");
   await clearCache(`product:${product.id}`);
 
   logger.info(`Product created: ${product.name}`);
@@ -156,11 +173,11 @@ export const updateProduct = async (req: AuthRequest, res: Response) => {
   if (name) data.name = name;
   if (slug) data.slug = slug;
   if (description) data.description = description;
-  if (price) data.price = parseFloat(price);
-  if (comparePrice !== undefined) data.comparePrice = comparePrice ? parseFloat(comparePrice) : null;
-  if (stock) data.stock = parseInt(stock, 10);
+  if (price !== undefined) data.price = parseFloat(price);
+  if (comparePrice !== undefined) data.comparePrice = comparePrice === null ? null : parseFloat(comparePrice);
+  if (stock !== undefined) data.stock = parseInt(stock, 10);
   if (categoryId) data.categoryId = categoryId;
-  if (featured !== undefined) data.featured = featured === "true";
+  if (featured !== undefined) data.featured = featured === true || featured === "true";
 
   const files = req.files as Express.Multer.File[];
   if (files && files.length > 0) {
@@ -179,6 +196,7 @@ export const updateProduct = async (req: AuthRequest, res: Response) => {
   });
 
   await clearCache("products:*");
+  await clearCache("categories");
   await clearCache(`product:${id}`);
 
   logger.info(`Product updated: ${product.name}`);
@@ -197,6 +215,7 @@ export const deleteProduct = async (req: AuthRequest, res: Response) => {
   await Review.deleteMany({ productId: id });
 
   await clearCache("products:*");
+  await clearCache("categories");
   await clearCache(`product:${id}`);
 
   logger.info(`Product deleted: ${id}`);

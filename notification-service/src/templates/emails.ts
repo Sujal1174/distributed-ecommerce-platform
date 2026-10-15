@@ -8,7 +8,7 @@ export const orderCreatedTemplate = (data: {
 <head><meta charset="utf-8"></head>
 <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
   <div style="background: #4f46e5; padding: 20px; text-align: center;">
-    <h1 style="color: white; margin: 0;">Order Confirmed!</h1>
+    <h1 style="color: white; margin: 0;">Order Received!</h1>
   </div>
   <div style="padding: 20px; border: 1px solid #e5e7eb;">
     <p>Your order <strong>#${data.orderId}</strong> has been received.</p>

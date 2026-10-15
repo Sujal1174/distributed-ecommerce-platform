@@ -6,6 +6,7 @@ import dotenv from "dotenv";
 import productRoutes from "./routes/productRoutes";
 import { connectRedis } from "./utils/cache";
 import { logger } from "./utils/logger";
+import { errorHandler } from "./middlewares/errorHandler";
 
 dotenv.config();
 
@@ -17,6 +18,7 @@ app.use(cors({ origin: process.env.FRONTEND_URL || "http://localhost:3000", cred
 app.use(express.json());
 
 app.use("/", productRoutes);
+app.use(errorHandler);
 
 const start = async () => {
   try {
