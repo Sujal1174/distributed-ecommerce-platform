@@ -1,12 +1,17 @@
 # Phase 1: catalog and authenticated API tests.
 # -VerifyDemoCheckout adds one demo order and a second synthetic user; no real payment.
-param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin)
+param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin, [switch]$ViaGateway)
 
 $ErrorActionPreference = 'Stop'
 $results = New-Object 'System.Collections.Generic.List[object]'
 $auth = 'http://127.0.0.1:3004'
 $products = 'http://127.0.0.1:3002'
 $orders = 'http://127.0.0.1:3003'
+if ($ViaGateway) {
+    $auth = 'http://127.0.0.1:8080/api/auth'
+    $products = 'http://127.0.0.1:8080/api/catalog'
+    $orders = 'http://127.0.0.1:8080/api/order'
+}
 
 function Invoke-Api($Method, $Url, $Body = $null, $Token = '') {
     $params = @{ Method = $Method; Uri = $Url; UseBasicParsing = $true; TimeoutSec = $TimeoutSeconds; ErrorAction = 'Stop' }

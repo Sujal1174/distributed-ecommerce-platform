@@ -2,12 +2,22 @@
 # Run from the repository root using PowerShell 5.1 or later.
 param(
     [int]$TimeoutSeconds = 5,
-    [switch]$ExpectSeed
+    [switch]$ExpectSeed,
+    [switch]$ViaGateway
 )
 
 $ErrorActionPreference = 'Stop'
 $results = New-Object 'System.Collections.Generic.List[object]'
 $base = 'http://127.0.0.1'
+$auth = "${base}:3004"
+$products = "${base}:3002"
+$orders = "${base}:3003"
+$gateway = "${base}:8080"
+if ($ViaGateway) {
+    $auth = "$gateway/api/auth"
+    $products = "$gateway/api/catalog"
+    $orders = "$gateway/api/order"
+}
 
 function Add-Result($Name, $Status, $Detail) {
     $results.Add([pscustomobject]@{ Check = $Name; Status = $Status; Detail = $Detail })
@@ -58,6 +68,7 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
             }
             $containers | Select-Object Service, State, Health | Format-Table -AutoSize | Out-Host
             $expected = @('postgres','mongodb','redis','rabbitmq','mailhog','auth-service','product-service','order-service','notification-service','frontend')
+            if ($ViaGateway) { $expected += 'api-gateway' }
             $unready = @($expected | Where-Object {
                 $serviceName = $_
                 !($containers | Where-Object {
@@ -65,14 +76,14 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
                 })
             })
             if ($unready.Count) { Add-Result 'Docker Compose' 'FAIL' "Missing or unready: $($unready -join ', ')" }
-            else { Add-Result 'Docker Compose' 'PASS' 'All 10 expected services running' }
+            else { Add-Result 'Docker Compose' 'PASS' "All $($expected.Count) expected services running" }
         }
     } catch { Add-Result 'Docker Compose' 'BLOCKED' $_.Exception.Message }
     finally { $ErrorActionPreference = $previousPreference }
 } else { Add-Result 'Docker Compose' 'BLOCKED' 'Docker CLI not found' }
 
 Test-Get 'Frontend' "${base}:3000/" 200
-Test-Get 'Catalog' "${base}:3002/products?limit=12" 200 {
+Test-Get 'Catalog' "$products/products?limit=12" 200 {
     param($data)
     if ($null -eq $data.products -or $null -eq $data.pagination.total) { throw 'Missing products or pagination' }
     if ($data.products.Count -eq 0) { throw 'Catalog is empty' }
@@ -80,7 +91,7 @@ Test-Get 'Catalog' "${base}:3002/products?limit=12" 200 {
     if ($ExpectSeed -and $data.pagination.total -lt 80) { throw "Expected at least 80 products; got $($data.pagination.total)" }
     "products=$($data.pagination.total); returned=$($data.products.Count)"
 }
-Test-Get 'Categories' "${base}:3002/categories" 200 {
+Test-Get 'Categories' "$products/categories" 200 {
     param($data)
     $categories = @($data)
     if ($categories.Count -eq 0 -or !$categories[0].slug) { throw 'No categories returned' }
@@ -92,10 +103,33 @@ Test-Get 'Categories' "${base}:3002/categories" 200 {
     }
     "categories=$($categories.Count)"
 }
-Test-Get 'Unknown product' "${base}:3002/products/baseline-nonexistent-product" 404
-Test-Get 'Auth requires token' "${base}:3004/me" 401
-Test-Get 'Orders require token' "${base}:3003/orders" 401
+Test-Get 'Unknown product' "$products/products/baseline-nonexistent-product" 404
+Test-Get 'Auth requires token' "$auth/me" 401
+Test-Get 'Orders require token' "$orders/orders" 401
 Test-Get 'MailHog UI' "${base}:8025/" 200
+
+if ($ViaGateway) {
+    Test-Get 'Gateway health' "$gateway/health" 200 {
+        param($data)
+        if ($data.status -ne 'ok') { throw 'Unexpected gateway health response' }
+        'status=ok'
+    }
+    Test-Get 'Unknown gateway route' "$gateway/api/unknown/test" 404
+    Test-Get 'Gateway query forwarding' "$products/products?page=2&limit=3" 200 {
+        param($data)
+        if ($data.pagination.page -ne 2 -or $data.products.Count -ne 3) { throw 'Query parameters were not preserved' }
+        'page=2; returned=3'
+    }
+    Test-Get 'Gateway checkout config' "$orders/checkout/config" 200
+    foreach ($target in @(@{Name='Auth'; Url="$auth/login"}, @{Name='Catalog'; Url="$products/products"}, @{Name='Order'; Url="$orders/orders"})) {
+        try {
+            $headers = @{ Origin='http://localhost:3000'; 'Access-Control-Request-Method'='POST'; 'Access-Control-Request-Headers'='authorization,content-type' }
+            $r = Invoke-WebRequest -Uri $target.Url -Method Options -Headers $headers -UseBasicParsing -TimeoutSec $TimeoutSeconds
+            if ([int]$r.StatusCode -ne 204 -or $r.Headers['Access-Control-Allow-Origin'] -ne 'http://localhost:3000' -or $r.Headers['Access-Control-Allow-Headers'] -notmatch 'authorization' -or $r.Headers['Access-Control-Allow-Headers'] -notmatch 'content-type' -or $r.Headers['Access-Control-Allow-Methods'] -notmatch 'POST') { throw 'Unexpected CORS preflight response' }
+            Add-Result "Gateway CORS: $($target.Name)" 'PASS' 'HTTP 204; origin, method and headers allowed'
+        } catch { Add-Result "Gateway CORS: $($target.Name)" 'FAIL' $_.Exception.Message }
+    }
+}
 
 Write-Host "`n=== Baseline smoke results ==="
 $results | Format-Table -AutoSize -Wrap | Out-Host

@@ -8,6 +8,8 @@ A modern, scalable e-commerce platform built with microservices architecture. Ea
 
 This fork is being stabilized and extended as a distributed-systems portfolio project. The local Docker Compose configuration uses **unpaid demo checkout** and MailHog; it does not process card payments. See [Phase 1 baseline](docs/phase-1-baseline.md) for verified functionality, changes, regression commands and known limitations. Original project: [andrelima28439/ecommerce-microservices](https://github.com/andrelima28439/ecommerce-microservices), MIT license.
 
+Phase 2 introduces a locally verified [Nginx API gateway](docs/phase-2-api-gateway.md) on `http://localhost:8080`, with 15 smoke and 41 functional regression checks passed through the gateway.
+
 ---
 
 ## Architecture Overview
@@ -38,9 +40,10 @@ graph TB
         CLOUD[Cloudinary<br/>Image Uploads]
     end
 
-    NEXT --> AUTH
-    NEXT --> PROD
-    NEXT --> ORDER
+    NEXT --> GW[Nginx API Gateway<br/>Port 8080]
+    GW --> AUTH
+    GW --> PROD
+    GW --> ORDER
     ORDER --> PROD
 
     AUTH --> PG
@@ -64,6 +67,7 @@ graph TB
 sequenceDiagram
     participant U as Browser
     participant F as Frontend (Next.js)
+    participant G as Nginx Gateway
     participant A as Auth Service
     participant P as Product Service
     participant O as Order Service
@@ -71,26 +75,32 @@ sequenceDiagram
     participant R as RabbitMQ
 
     U->>F: Browse products
-    F->>P: GET /products
-    P-->>F: Product list
+    F->>G: GET /api/catalog/products
+    G->>P: GET /products
+    P-->>G: Product list
+    G-->>F: Product list
     F-->>U: Render catalog
 
     U->>F: Register / Login
-    F->>A: POST /register
-    A-->>F: JWT tokens
+    F->>G: POST /api/auth/register
+    G->>A: POST /register
+    A-->>G: JWT tokens
+    G-->>F: JWT tokens
     F->>U: Store tokens
 
     U->>F: Add to cart
     F-->>U: Update cart (localStorage)
 
     U->>F: Checkout
-    F->>O: POST /orders (JWT)
+    F->>G: POST /api/order/orders (JWT)
+    G->>O: POST /orders (JWT)
     O->>P: Retrieve current price and stock
     P-->>O: Product data
     O->>O: Create order (PostgreSQL)
     Note over O: Demo checkout creates an unpaid order
     O->>R: Publish order.created
-    O-->>F: Order created
+    O-->>G: Order created
+    G-->>F: Order created
     R->>N: Consume order.created
     N->>N: Send local email via MailHog
     F-->>U: Redirect to order page
@@ -247,7 +257,8 @@ cd frontend && npm install && cp .env.example .env && npm run dev
 
 | Service | Container | Port | Host Port | Dependencies |
 |---------|-----------|------|-----------|--------------|
-| Frontend | `ecommerce-frontend` | 3000 | 3000 | Auth, Products, Orders |
+| Frontend | `ecommerce-frontend` | 3000 | 3000 | API gateway |
+| API Gateway | Compose `api-gateway` | 80 | 8080 (loopback) | Auth, Products, Orders |
 | Auth API | `ecommerce-auth` | 3001 | 3004 | PostgreSQL |
 | Products API | `ecommerce-products` | 3002 | 3002 | PostgreSQL, MongoDB, Redis |
 | Orders API | `ecommerce-orders` | 3003 | 3003 | PostgreSQL, RabbitMQ |
@@ -390,6 +401,7 @@ The admin panel allows:
 | MailHog | `http://localhost:8025` | — |
 | RabbitMQ Management | `http://localhost:15672` | `ecommerce` / `ecommerce123` |
 | Frontend | `http://localhost:3000` | — |
+| API gateway health | `http://localhost:8080/health` | - |
 | Auth API | `http://localhost:3004` | — |
 | Products API | `http://localhost:3002` | — |
 | Orders API | `http://localhost:3003` | — |
@@ -419,9 +431,10 @@ graph LR
         WEB[Frontend:3000]
     end
 
-    WEB --> AUTH
-    WEB --> PROD
-    WEB --> ORD
+    WEB --> GW[Nginx:8080]
+    GW --> AUTH
+    GW --> PROD
+    GW --> ORD
     AUTH --> PG
     PROD --> PG & MON & RD
     ORD --> PG & RBT

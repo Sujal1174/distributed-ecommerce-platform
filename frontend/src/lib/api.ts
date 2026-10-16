@@ -1,15 +1,17 @@
 import axios from "axios";
 
+const gatewayUrl = (process.env.NEXT_PUBLIC_API_GATEWAY_URL || "http://localhost:8080").replace(/\/+$/, "");
+
 const authApi = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001",
+  baseURL: `${gatewayUrl}/api/auth`,
 });
 
 const productApi = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_PRODUCT_API_URL || "http://localhost:3002",
+  baseURL: `${gatewayUrl}/api/catalog`,
 });
 
 const orderApi = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_ORDER_API_URL || "http://localhost:3003",
+  baseURL: `${gatewayUrl}/api/order`,
 });
 
 authApi.interceptors.request.use((config) => {
@@ -51,7 +53,7 @@ authApi.interceptors.response.use(
       try {
         const refreshToken = localStorage.getItem("refreshToken");
         const { data } = await axios.post(
-          `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001"}/refresh-token`,
+          `${gatewayUrl}/api/auth/refresh-token`,
           { refreshToken }
         );
         localStorage.setItem("accessToken", data.accessToken);
