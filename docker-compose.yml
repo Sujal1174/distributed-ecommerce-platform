@@ -74,8 +74,8 @@ services:
   auth-service:
     build: ./auth-service
     container_name: ecommerce-auth
-    ports:
-      - "3004:3001"
+    expose:
+      - "3001"
     environment:
       DATABASE_URL: postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_auth
       JWT_SECRET: super-secret-jwt-key-change-in-production
@@ -89,11 +89,26 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  product-service:
+  # Run schema initialization once, not in every product replica.
+  # Both services share the exact same application image.
+  product-schema:
+    image: ${COMPOSE_PROJECT_NAME:-ecommerce-microservices}-product-service
     build: ./product-service
-    container_name: ecommerce-products
-    ports:
-      - "3002:3002"
+    command: ["npx", "prisma", "db", "push"]
+    environment:
+      DATABASE_URL: postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_products
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  product-service:
+    image: ${COMPOSE_PROJECT_NAME:-ecommerce-microservices}-product-service
+    build: ./product-service
+    command: ["npm", "start"]
+    scale: 3
+    expose:
+      - "3002"
     environment:
       DATABASE_URL: postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_products
       MONGODB_URI: mongodb://ecommerce:ecommerce123@mongodb:27017/ecommerce?authSource=admin
@@ -105,19 +120,27 @@ services:
       PORT: 3002
       FRONTEND_URL: http://localhost:3000
     depends_on:
+      product-schema:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('net').connect(3002,'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));s.setTimeout(2000,()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
     restart: unless-stopped
 
   order-service:
     build: ./order-service
     container_name: ecommerce-orders
-    ports:
-      - "3003:3003"
+    expose:
+      - "3003"
     environment:
       PRODUCT_SERVICE_URL: http://product-service:3002
       CHECKOUT_MODE: demo

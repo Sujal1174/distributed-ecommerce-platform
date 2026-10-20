@@ -3,7 +3,8 @@
 param(
     [int]$TimeoutSeconds = 5,
     [switch]$ExpectSeed,
-    [switch]$ViaGateway
+    [switch]$ViaGateway = $true,
+    [ValidateRange(1,20)][int]$ExpectedProductReplicas = 3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,6 +78,15 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
             })
             if ($unready.Count) { Add-Result 'Docker Compose' 'FAIL' "Missing or unready: $($unready -join ', ')" }
             else { Add-Result 'Docker Compose' 'PASS' "All $($expected.Count) expected services running" }
+            if ($ViaGateway) {
+                $replicas = @($containers | Where-Object { $_.Service -eq 'product-service' })
+                $healthy = @($replicas | Where-Object { $_.State -eq 'running' -and $_.Health -eq 'healthy' })
+                if ($replicas.Count -eq $ExpectedProductReplicas -and $healthy.Count -eq $ExpectedProductReplicas) { Add-Result 'Product replicas' 'PASS' "$($healthy.Count) healthy replicas" }
+                else { Add-Result 'Product replicas' 'FAIL' "Expected $ExpectedProductReplicas; found $($replicas.Count), healthy $($healthy.Count)" }
+                $schema = @($containers | Where-Object { $_.Service -eq 'product-schema' -and $_.State -eq 'exited' -and $_.ExitCode -eq 0 })
+                if ($schema.Count -eq 1) { Add-Result 'Schema initialization' 'PASS' 'One-time product schema job exited successfully' }
+                else { Add-Result 'Schema initialization' 'FAIL' 'Expected one successfully completed product-schema container' }
+            }
         }
     } catch { Add-Result 'Docker Compose' 'BLOCKED' $_.Exception.Message }
     finally { $ErrorActionPreference = $previousPreference }

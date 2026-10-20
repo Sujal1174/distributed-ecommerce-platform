@@ -10,6 +10,8 @@ This fork is being stabilized and extended as a distributed-systems portfolio pr
 
 Phase 2 introduces a locally verified [Nginx API gateway](docs/phase-2-api-gateway.md) on `http://localhost:8080`, with 15 smoke and 41 functional regression checks passed through the gateway.
 
+Phase 3 implements and locally verifies [horizontal scaling of the product service](docs/phase-3-horizontal-scaling.md) to three replicas, Nginx round-robin load balancing, bounded read recovery, and replica restoration. All 210 catalog requests across the final three controlled fault trials and all 41 functional regression checks succeeded.
+
 ---
 
 ## Architecture Overview
@@ -259,9 +261,10 @@ cd frontend && npm install && cp .env.example .env && npm run dev
 |---------|-----------|------|-----------|--------------|
 | Frontend | `ecommerce-frontend` | 3000 | 3000 | API gateway |
 | API Gateway | Compose `api-gateway` | 80 | 8080 (loopback) | Auth, Products, Orders |
-| Auth API | `ecommerce-auth` | 3001 | 3004 | PostgreSQL |
-| Products API | `ecommerce-products` | 3002 | 3002 | PostgreSQL, MongoDB, Redis |
-| Orders API | `ecommerce-orders` | 3003 | 3003 | PostgreSQL, RabbitMQ |
+| Auth API | `ecommerce-auth` | 3001 | Internal | PostgreSQL |
+| Products API | Compose `product-service` (3 replicas) | 3002 | Internal | PostgreSQL, MongoDB, Redis |
+| Product schema initialization | Compose `product-schema` (one-shot) | - | Internal | PostgreSQL |
+| Orders API | `ecommerce-orders` | 3003 | Internal | PostgreSQL, RabbitMQ |
 | Notifications | `ecommerce-notifications` | — | — | RabbitMQ, MongoDB |
 | PostgreSQL | `ecommerce-postgres` | 5432 | 5433 | — |
 | MongoDB | `ecommerce-mongodb` | 27017 | 27017 | — |
@@ -320,7 +323,7 @@ cd frontend && npm install && cp .env.example .env && npm run dev
 
 ## API Endpoints
 
-### Auth Service (Port 3004 mapped to 3001)
+### Auth Service (internal port 3001, gateway prefix `/api/auth`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -332,7 +335,7 @@ cd frontend && npm install && cp .env.example .env && npm run dev
 | `POST` | `/forgot-password` | — | Request reset link |
 | `POST` | `/reset-password` | — | Reset with token |
 
-### Product Service (Port 3002)
+### Product Service (internal port 3002, gateway prefix `/api/catalog`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -345,7 +348,7 @@ cd frontend && npm install && cp .env.example .env && npm run dev
 | `GET` | `/categories` | — | List categories |
 | `POST` | `/categories` | Admin | Create category |
 
-### Order Service (Port 3003)
+### Order Service (internal port 3003, gateway prefix `/api/order`)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -402,9 +405,9 @@ The admin panel allows:
 | RabbitMQ Management | `http://localhost:15672` | `ecommerce` / `ecommerce123` |
 | Frontend | `http://localhost:3000` | — |
 | API gateway health | `http://localhost:8080/health` | - |
-| Auth API | `http://localhost:3004` | — |
-| Products API | `http://localhost:3002` | — |
-| Orders API | `http://localhost:3003` | — |
+| Auth API | `http://localhost:8080/api/auth` | - |
+| Products API | `http://localhost:8080/api/catalog` | - |
+| Orders API | `http://localhost:8080/api/order` | - |
 
 ---
 
@@ -421,8 +424,8 @@ graph LR
     end
 
     subgraph "Application Layer"
-        AUTH[Auth:3004]
-        PROD[Products:3002]
+        AUTH[Auth:3001]
+        PROD[Products:3002 x3]
         ORD[Orders:3003]
         NOTIF[Notifications]
     end

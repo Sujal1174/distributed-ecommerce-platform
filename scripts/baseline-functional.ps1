@@ -1,6 +1,6 @@
 # Phase 1: catalog and authenticated API tests.
 # -VerifyDemoCheckout adds one demo order and a second synthetic user; no real payment.
-param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin, [switch]$ViaGateway)
+param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin, [switch]$ViaGateway = $true)
 
 $ErrorActionPreference = 'Stop'
 $results = New-Object 'System.Collections.Generic.List[object]'
