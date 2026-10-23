@@ -12,6 +12,8 @@ Phase 2 introduces a locally verified [Nginx API gateway](docs/phase-2-api-gatew
 
 Phase 3 implements and locally verifies [horizontal scaling of the product service](docs/phase-3-horizontal-scaling.md) to three replicas, Nginx round-robin load balancing, bounded read recovery, and replica restoration. All 210 catalog requests across the final three controlled fault trials and all 41 functional regression checks succeeded.
 
+Phase 4 implements and locally verifies [gateway rate limiting](docs/phase-4-rate-limiting.md) with a tighter authentication POST budget, shared client-IP API limits, and HTTP 429 responses. All 17 smoke checks, 30 replica-distribution requests, and 41 functional regression checks passed after the change.
+
 ---
 
 ## Architecture Overview
