@@ -1,0 +1,4 @@
+﻿Run: 20261226-005845-pilot-a7a60f
+Docker CPUs=16; memory bytes=8130514944; engine=29.10.1
+k6 image: grafana/k6:1.5.0
+Read-only four catalog pages; constant VUs; separate internal Nginx gateway

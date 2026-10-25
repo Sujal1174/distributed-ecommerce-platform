@@ -64,9 +64,14 @@ export const getProducts = async (req: AuthRequest, res: Response) => {
   }
 
   const cacheKey = `products:${JSON.stringify({ page: pageNum, limit: limitNum, search, category, minPrice, maxPrice, sort, featured })}`;
-  const cached = await getCache(cacheKey);
-  if (cached) {
-    return res.json(cached);
+  // Local benchmark toggle: bypass only catalog-list reads/writes, not Redis itself.
+  const useCatalogCache = process.env.CATALOG_CACHE_ENABLED !== "false";
+  if (useCatalogCache) {
+    const cached = await getCache(cacheKey);
+    if (cached) {
+      res.setHeader("X-Catalog-Cache", "HIT");
+      return res.json(cached);
+    }
   }
 
   const orderBy: any = {};
@@ -96,7 +101,10 @@ export const getProducts = async (req: AuthRequest, res: Response) => {
     },
   };
 
-  await setCache(cacheKey, result, 300);
+  if (useCatalogCache) {
+    await setCache(cacheKey, result, 300);
+  }
+  res.setHeader("X-Catalog-Cache", useCatalogCache ? "MISS" : "BYPASS");
   return res.json(result);
 };
 

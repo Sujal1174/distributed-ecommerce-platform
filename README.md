@@ -14,6 +14,8 @@ Phase 3 implements and locally verifies [horizontal scaling of the product servi
 
 Phase 4 implements and locally verifies [gateway rate limiting](docs/phase-4-rate-limiting.md) with a tighter authentication POST budget, shared client-IP API limits, and HTTP 429 responses. All 17 smoke checks, 30 replica-distribution requests, and 41 functional regression checks passed after the change.
 
+Phase 5 completes a [repeatable k6 catalog benchmark](docs/phase-5-performance-benchmarking.md): 327,744 successful measured requests across 16 local trials with zero observed errors. At 30 VUs, three warm-cache replicas averaged 2.02x successful throughput and 42.5% lower mean per-trial p95 latency versus one warm-cache replica. Post-benchmark regression passed 17 smoke checks, 30 distribution requests and 41 functional checks.
+
 ---
 
 ## Architecture Overview

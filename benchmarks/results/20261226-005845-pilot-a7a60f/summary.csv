@@ -1,0 +1,3 @@
+﻿"label","replicas","cache_mode","vus","duration_seconds","attempts","successful","errors","error_rate_pct","request_rps","successful_rps","p50_ms","p95_ms","p99_ms","mean_ms","http_429","http_5xx","transport_errors","cache_hits","cache_misses","cache_bypasses","unexpected_cache","cache_hit_pct","test_run_duration_ms"
+"r1_3rep_warm_2vu","3","warm","2","5","3737","3737","0","0","688.1958508672151","688.1958508672151","2.022052","3.8789168","5.758085679999996","2.3030465579341772","0","0","0","3737","0","0","0","100","5430.140265"
+"r1_1rep_bypass_2vu","1","bypass","2","5","1206","1206","0","0","233.03466702872808","233.03466702872808","7.214441","12.2516575","18.411492650000042","7.899156791873965","0","0","0","0","0","1206","0","0","5175.195671"
