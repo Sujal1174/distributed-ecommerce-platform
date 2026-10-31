@@ -5,6 +5,7 @@ import { getCache, setCache, clearCache } from "../utils/cache";
 import { Review } from "../models/Review";
 import { uploadToCloudinary } from "../utils/cloudinary";
 import { logger } from "../utils/logger";
+import { recordCatalogCache } from "../utils/metrics";
 
 const prisma = new PrismaClient();
 
@@ -70,6 +71,7 @@ export const getProducts = async (req: AuthRequest, res: Response) => {
     const cached = await getCache(cacheKey);
     if (cached) {
       res.setHeader("X-Catalog-Cache", "HIT");
+      recordCatalogCache("hit");
       return res.json(cached);
     }
   }
@@ -105,6 +107,7 @@ export const getProducts = async (req: AuthRequest, res: Response) => {
     await setCache(cacheKey, result, 300);
   }
   res.setHeader("X-Catalog-Cache", useCatalogCache ? "MISS" : "BYPASS");
+  recordCatalogCache(useCatalogCache ? "miss" : "bypass");
   return res.json(result);
 };
 

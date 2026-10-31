@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: auth
+    static_configs:
+      - targets: ["auth-service:9464"]
+  - job_name: product
+    dns_sd_configs:
+      - names: ["product-service"]
+        type: A
+        port: 9464
+        refresh_interval: 5s
+  - job_name: order
+    static_configs:
+      - targets: ["order-service:9464"]
+  - job_name: notification
+    static_configs:
+      - targets: ["notification-service:9464"]
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]

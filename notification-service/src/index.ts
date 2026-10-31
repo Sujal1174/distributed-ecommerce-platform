@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import dotenv from "dotenv";
 import { startConsumer } from "./consumers/orderConsumer";
 import { logger } from "./utils/logger";
+import { startMetricsServer } from "./utils/metrics";
 
 dotenv.config();
 
@@ -23,6 +24,7 @@ const start = async () => {
   while (retries > 0) {
     try {
       await startConsumer();
+      startMetricsServer();
       logger.info("Notification service running");
       return;
     } catch (error) {

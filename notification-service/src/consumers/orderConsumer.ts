@@ -3,6 +3,7 @@ import { OrderEvent } from "../types";
 import { sendEmail } from "../utils/email";
 import { NotificationModel } from "../models/Notification";
 import { logger } from "../utils/logger";
+import { recordEmailDelivery, recordNotificationEvent } from "../utils/metrics";
 import {
   orderCreatedTemplate,
   paymentConfirmedTemplate,
@@ -33,6 +34,7 @@ const retryWithBackoff = async <T>(
 const deliver = async (type: string, data: OrderEvent, subject: string, html: string) => {
   if (!data.customerEmail || !/^[^\s@]+@[^\s@]+$/.test(data.customerEmail)) {
     logger.warn(`No valid recipient for ${type}: ${data.orderId}`);
+    recordEmailDelivery(type, "invalid_recipient");
     return;
   }
   const email = data.customerEmail;
@@ -43,6 +45,7 @@ const deliver = async (type: string, data: OrderEvent, subject: string, html: st
     status = "failed";
     logger.error(`Email delivery failed for ${type}: ${data.orderId}`, error);
   }
+  recordEmailDelivery(type, status);
   await NotificationModel.create({ type, email, subject, html, metadata: data, status });
 };
 
@@ -124,11 +127,13 @@ export const startConsumer = async () => {
         await handler(data);
       }
       channel.ack(msg);
+      recordNotificationEvent(routingKey, "ack");
     } catch (error) {
       logger.error(`Error processing ${routingKey}:`, error);
       // Do not create an endless immediate requeue loop. Delivery failures
       // are recorded above; a durable retry/DLQ strategy is future work.
       channel.nack(msg, false, false);
+      recordNotificationEvent(routingKey, "nack");
     }
   });
 

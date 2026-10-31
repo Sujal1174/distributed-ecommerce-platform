@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import orderRoutes from "./routes/orderRoutes";
 import { connectRabbitMQ } from "./utils/rabbitmq";
 import { logger } from "./utils/logger";
+import { httpMetrics, startMetricsServer } from "./utils/metrics";
 import { errorHandler } from "./middlewares/errorHandler";
 
 dotenv.config();
@@ -12,6 +13,7 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 3003;
 
+app.use(httpMetrics);
 app.use(helmet());
 app.use(cors({ origin: process.env.FRONTEND_URL || "http://localhost:3000", credentials: true }));
 
@@ -28,6 +30,7 @@ const start = async () => {
 
     app.listen(PORT, () => {
       logger.info(`Order service running on port ${PORT}`);
+      startMetricsServer();
     });
   } catch (error) {
     logger.error("Failed to start order service:", error);

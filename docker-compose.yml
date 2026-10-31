@@ -83,6 +83,7 @@ services:
       JWT_EXPIRES_IN: 15m
       JWT_REFRESH_EXPIRES_IN: 7d
       PORT: 3001
+      METRICS_PORT: "9464"
       FRONTEND_URL: http://localhost:3000
       GATEWAY_RATE_LIMITING: "true"
     depends_on:
@@ -120,6 +121,7 @@ services:
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-your-secret}
       JWT_SECRET: super-secret-jwt-key-change-in-production
       PORT: 3002
+      METRICS_PORT: "9464"
       FRONTEND_URL: http://localhost:3000
     depends_on:
       product-schema:
@@ -152,6 +154,7 @@ services:
       RABBITMQ_URL: amqp://ecommerce:ecommerce123@rabbitmq:5672
       JWT_SECRET: super-secret-jwt-key-change-in-production
       PORT: 3003
+      METRICS_PORT: "9464"
       FRONTEND_URL: http://localhost:3000
     depends_on:
       postgres:
@@ -171,6 +174,7 @@ services:
       SMTP_PORT: 1025
       MONGODB_URI: mongodb://ecommerce:ecommerce123@mongodb:27017/ecommerce?authSource=admin
       FROM_EMAIL: noreply@ecommerce.com
+      METRICS_PORT: "9464"
     depends_on:
       mongodb:
         condition: service_healthy
@@ -193,6 +197,44 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
+
+  # Local observability; backend metrics and Nginx status remain internal.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=512MB
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-grafana-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:1.4.0
+    command: ["--nginx.scrape-uri=http://api-gateway:8081/stub_status"]
+    depends_on:
+      - api-gateway
     restart: unless-stopped
 
   # Benchmark-only read path: no host ports and no change to public rate limits.
@@ -231,3 +273,5 @@ volumes:
   mongodb_data:
   redis_data:
   rabbitmq_data:
+  prometheus_data:
+  grafana_data:

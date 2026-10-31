@@ -6,12 +6,14 @@ import dotenv from "dotenv";
 import authRoutes from "./routes/authRoutes";
 import { errorHandler } from "./middlewares/errorHandler";
 import { logger } from "./utils/logger";
+import { httpMetrics, startMetricsServer } from "./utils/metrics";
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
+app.use(httpMetrics);
 app.use(helmet());
 app.use(cors({ origin: process.env.FRONTEND_URL || "http://localhost:3000", credentials: true }));
 app.use(express.json());
@@ -32,4 +34,5 @@ app.use(errorHandler);
 
 app.listen(PORT, () => {
   logger.info(`Auth service running on port ${PORT}`);
+  startMetricsServer();
 });

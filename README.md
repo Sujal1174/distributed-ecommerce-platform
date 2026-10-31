@@ -16,6 +16,8 @@ Phase 4 implements and locally verifies [gateway rate limiting](docs/phase-4-rat
 
 Phase 5 completes a [repeatable k6 catalog benchmark](docs/phase-5-performance-benchmarking.md): 327,744 successful measured requests across 16 local trials with zero observed errors. At 30 VUs, three warm-cache replicas averaged 2.02x successful throughput and 42.5% lower mean per-trial p95 latency versus one warm-cache replica. Post-benchmark regression passed 17 smoke checks, 30 distribution requests and 41 functional checks.
 
+Phase 6 implements and locally verifies [Prometheus and Grafana observability](docs/phase-6-monitoring-observability.md), with seven healthy scrape targets, per-replica discovery, backend HTTP and process metrics, catalog cache outcomes, notification outcomes and Nginx status. All 17 smoke checks, 30 distribution requests, 41 functional checks and observability checks passed.
+
 ---
 
 ## Architecture Overview
