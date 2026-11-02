@@ -17,6 +17,7 @@ export interface Product {
   comparePrice?: number;
   images: string[];
   stock: number;
+  version: number;
   featured: boolean;
   categoryId: string;
   category: Category;

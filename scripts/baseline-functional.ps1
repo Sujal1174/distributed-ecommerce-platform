@@ -1,8 +1,11 @@
 # Phase 1: catalog and authenticated API tests.
 # -VerifyDemoCheckout adds one demo order and a second synthetic user; no real payment.
-param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin, [switch]$ViaGateway = $true)
+param([int]$TimeoutSeconds = 10, [switch]$CreateTestUser, [switch]$VerifyOrderSafety, [switch]$VerifyDemoCheckout, [switch]$VerifyAdmin, [switch]$ViaGateway = $true, [switch]$VerifyInventory)
 
 $ErrorActionPreference = 'Stop'
+if ($VerifyInventory -and !($VerifyAdmin -and $VerifyDemoCheckout -and $VerifyOrderSafety -and $CreateTestUser -and $ViaGateway)) {
+    throw '-VerifyInventory requires all demo, order safety, test user, admin and gateway checks'
+}
 $results = New-Object 'System.Collections.Generic.List[object]'
 $auth = 'http://127.0.0.1:3004'
 $products = 'http://127.0.0.1:3002'
@@ -253,8 +256,11 @@ if ($CreateTestUser) {
                     Assert-Status $r 201
                     Assert-That ($r.Data.paymentMode -eq 'demo' -and $r.Data.order.status -eq 'pending' -and !$r.Data.order.paymentIntentId -and !$r.Data.order.paidAt) 'Order must remain unpaid in demo mode'
                     Assert-That ($r.Data.order.id -and $r.Data.order.customerEmail -eq $email -and $r.Data.order.userId -eq $script:testUser.id) 'Incorrect order identity'
-                    $script:demoOrder = $r.Data.order
-                    "Order $($script:demoOrder.id); unpaid"
+                      $script:demoOrder = $r.Data.order
+                      $remaining = Invoke-Api GET "$products/products/$($p.id)/checkout"
+                      Assert-Status $remaining 200
+                      Assert-That ($r.Data.order.inventoryReserved -and $remaining.Data.stock -eq ($p.stock - 1) -and $remaining.Data.version -eq ($p.version + 1)) 'Demo allocation did not decrement stock and increment version'
+                      "Order $($script:demoOrder.id); unpaid; one unit allocated"
                 }
             } else { Record-Skip 'Create unpaid demo order' 'Safety preflight or fresh product lookup failed' }
             if ($script:demoOrder) {
@@ -376,20 +382,171 @@ const db = new PrismaClient();
                 Run-Test 'Admin edit and cache invalidation' {
                     $before = Invoke-Api GET "$products/products/$productId"
                     Assert-Status $before 200
-                    $firstEdit = Invoke-Api PUT "$products/products/$productId" @{stock=1;featured=$true} $script:adminToken
+                    Assert-That ($null -ne $before.Data.version) 'Missing product version'
+                    $firstEdit = Invoke-Api PUT "$products/products/$productId" @{stock=1;featured=$true;expectedVersion=$before.Data.version} $script:adminToken
                     Assert-Status $firstEdit 200
                     Assert-That ($firstEdit.Data.stock -eq 1 -and $firstEdit.Data.featured) 'Nonzero stock or featured flag not saved'
-                    $r = Invoke-Api PUT "$products/products/$productId" @{price=21.49;stock=0;featured=$false} $script:adminToken
+                    Assert-That ($firstEdit.Data.version -eq ($before.Data.version + 1)) 'Version did not increment'
+                    $r = Invoke-Api PUT "$products/products/$productId" @{price=21.49;stock=0;featured=$false;expectedVersion=$firstEdit.Data.version} $script:adminToken
                     Assert-Status $r 200
                     $after = Invoke-Api GET "$products/products/$productId"
                     Assert-Status $after 200
-                    Assert-That ($after.Data.price -eq 21.49 -and $after.Data.stock -eq 0 -and !$after.Data.featured) 'Updated product not returned from catalog'
+                    Assert-That ($after.Data.price -eq 21.49 -and $after.Data.stock -eq 0 -and !$after.Data.featured -and $after.Data.version -eq ($firstEdit.Data.version + 1)) 'Updated product/version not returned from catalog'
                     'Updated values visible immediately'
                 }
                 Run-Test 'Admin negative stock rejected' {
-                    $r = Invoke-Api PUT "$products/products/$productId" @{stock=-1} $script:adminToken
+                    $fresh = Invoke-Api GET "$products/products/$productId/checkout"
+                    Assert-Status $fresh 200
+                    $r = Invoke-Api PUT "$products/products/$productId" @{stock=-1;expectedVersion=$fresh.Data.version} $script:adminToken
                     Assert-Status $r 400
                     'HTTP 400'
+                }
+                Run-Test 'Admin update requires expected version' {
+                    $r = Invoke-Api PUT "$products/products/$productId" @{stock=0} $script:adminToken
+                    Assert-Status $r 400
+                    'HTTP 400'
+                }
+                Run-Test 'Concurrent versioned product updates' {
+                    $fresh = Invoke-Api GET "$products/products/$productId/checkout"
+                    Assert-Status $fresh 200
+                    $v = $fresh.Data.version
+                    Assert-That ($null -ne $v) 'Missing authoritative version'
+                    Add-Type -AssemblyName System.Net.Http
+                    $handler = New-Object System.Net.Http.HttpClientHandler
+                    $handler.UseProxy = $false
+                    $handler.MaxConnectionsPerServer = 6
+                    $client = New-Object System.Net.Http.HttpClient($handler)
+                    $client.Timeout = [TimeSpan]::FromSeconds(20)
+                    $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $script:adminToken)
+                    $pending = @()
+                    $accepted = @()
+                    $statuses = @()
+                    $upstreams = @()
+                    try {
+                        foreach ($n in 1..6) {
+                            $body = ConvertTo-Json @{stock=$n;expectedVersion=$v} -Compress
+                            $content = New-Object System.Net.Http.StringContent($body, [Text.Encoding]::UTF8, 'application/json')
+                            $pending += @{ Content=$content; Task=$client.PutAsync("$products/products/$productId", $content) }
+                        }
+                        foreach ($item in $pending) {
+                            $response = $item.Task.GetAwaiter().GetResult()
+                            try {
+                                $statuses += [int]$response.StatusCode
+                                if ($response.Headers.Contains('X-Upstream-Addr')) {
+                                    $upstreams += @($response.Headers.GetValues('X-Upstream-Addr'))
+                                }
+                                if ([int]$response.StatusCode -eq 200) {
+                                    $accepted += ConvertFrom-Json ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+                                }
+                            } finally { $response.Dispose() }
+                        }
+                    } finally {
+                        foreach ($item in $pending) { $item.Content.Dispose() }
+                        $client.Dispose()
+                    }
+                    Assert-That ($accepted.Count -eq 1 -and @($statuses | Where-Object { $_ -eq 409 }).Count -eq 5) "Expected one winner and five conflicts; got $($statuses -join ',')"
+                    $after = Invoke-Api GET "$products/products/$productId/checkout"
+                    Assert-Status $after 200
+                    Assert-That ($after.Data.version -eq ($v + 1) -and $after.Data.stock -eq $accepted[0].stock) 'Stock/version did not match the single successful update'
+                    $stale = Invoke-Api PUT "$products/products/$productId" @{stock=99;expectedVersion=$v} $script:adminToken
+                    Assert-Status $stale 409
+                    $final = Invoke-Api GET "$products/products/$productId/checkout"
+                    Assert-Status $final 200
+                    Assert-That ($final.Data.version -eq $after.Data.version -and $final.Data.stock -eq $after.Data.stock) 'Stale update changed state'
+                    $replicas = @($upstreams | Sort-Object -Unique).Count
+                    if ($ViaGateway) { Assert-That ($replicas -ge 2) "Expected contention across replicas, observed $replicas" }
+                    "1 HTTP 200, 5 HTTP 409; version $v -> $($after.Data.version); $replicas upstreams; stale retry rejected"
+                }
+                if ($VerifyInventory) {
+                    Run-Test 'Transactional inventory and idempotent internal operations' {
+                        Assert-That $script:demoReady 'Demo safety preflight must pass'
+                        $otherSlug = "baseline-inventory-$([guid]::NewGuid().ToString('N'))"
+                        $other = Invoke-Api POST "$products/products" @{name="ZZZ Inventory Fixture $otherSlug";slug=$otherSlug;description='Synthetic inventory fixture';price=12.50;stock=0;featured=$false;categoryId=$script:sample.category.id} $script:adminToken
+                        Assert-Status $other 201
+                        $script:inventoryFixture = $other.Data
+                        $ids = @($productId, $other.Data.id) | Sort-Object
+                        $script:inventoryTestId = $ids[0]
+                        for ($n=0; $n -lt 2; $n++) {
+                            $id = $ids[$n]
+                            $fresh = Invoke-Api GET "$products/products/$id/checkout"
+                            Assert-Status $fresh 200
+                            $stock = if ($n -eq 0) { 2 } else { 0 }
+                            $edit = Invoke-Api PUT "$products/products/$id" @{stock=$stock;expectedVersion=$fresh.Data.version} $script:adminToken
+                            Assert-Status $edit 200
+                        }
+                        $probe = Get-Content -Raw .\scripts\phase7-inventory-probe.cjs | docker compose exec -T order-service node - $ids[0] $ids[1]
+                        Assert-That ($LASTEXITCODE -eq 0) "Internal inventory probe failed: $($probe -join '; ')"
+                        $probe -join '; '
+                    }
+                    Run-Test 'Concurrent demo checkout cannot oversell' {
+                        Assert-That ($script:demoReady -and $script:inventoryTestId) 'Inventory fixture or demo preflight missing'
+                        $id = $script:inventoryTestId
+                        $fresh = Invoke-Api GET "$products/products/$id/checkout"
+                        Assert-Status $fresh 200
+                        Assert-That ($fresh.Data.stock -eq 2) 'Expected two units of synthetic inventory'
+                        $body = ConvertTo-Json @{items=@(@{productId=$id;name=$fresh.Data.name;price=$fresh.Data.price;quantity=1});shippingAddress=$address;paymentMethod='demo'} -Depth 8 -Compress
+                        Add-Type -AssemblyName System.Net.Http
+                        $handler = New-Object System.Net.Http.HttpClientHandler
+                        $handler.UseProxy = $false
+                        $handler.MaxConnectionsPerServer = 6
+                        $client = New-Object System.Net.Http.HttpClient($handler)
+                        $client.Timeout = [TimeSpan]::FromSeconds(30)
+                        $client.DefaultRequestHeaders.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $script:access)
+                        $pending = @()
+                        $statuses = @()
+                        $script:inventoryOrders = @()
+                        try {
+                            foreach ($n in 1..6) {
+                                $content = New-Object System.Net.Http.StringContent($body, [Text.Encoding]::UTF8, 'application/json')
+                                $pending += @{Content=$content;Task=$client.PostAsync("$orders/orders", $content)}
+                            }
+                            foreach ($item in $pending) {
+                                $response = $item.Task.GetAwaiter().GetResult()
+                                try {
+                                    $statuses += [int]$response.StatusCode
+                                    if ([int]$response.StatusCode -eq 201) {
+                                        $result = ConvertFrom-Json ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+                                        $script:inventoryOrders += $result.order.id
+                                        Assert-That ($result.order.inventoryReserved -and !$result.order.paidAt) 'Expected unpaid allocated order'
+                                    }
+                                } finally { $response.Dispose() }
+                            }
+                        } finally {
+                            foreach ($item in $pending) { $item.Content.Dispose() }
+                            $client.Dispose()
+                        }
+                        Assert-That ($script:inventoryOrders.Count -eq 2 -and @($statuses | Where-Object { $_ -eq 409 }).Count -eq 4) "Expected two orders and four conflicts; actual $($statuses -join ',')"
+                        $remaining = Invoke-Api GET "$products/products/$id/checkout"
+                        Assert-Status $remaining 200
+                        Assert-That ($remaining.Data.stock -eq 0 -and $remaining.Data.version -eq ($fresh.Data.version + 2)) 'Inventory balance or version incorrect'
+                        $list = Invoke-Api GET "$orders/orders?limit=100" $null $script:access
+                        Assert-Status $list 200
+                        $forProduct = @($list.Data.orders | Where-Object { $id -in $_.items.productId })
+                        Assert-That ($forProduct.Count -eq 2) 'Expected exactly two persisted orders for synthetic product'
+                        '6 simultaneous orders for 2 units: 2 HTTP 201, 4 HTTP 409; stock=0; exactly 2 persisted orders'
+                    }
+                    Run-Test 'Cancellation restores inventory exactly once' {
+                        Assert-That ($script:inventoryOrders.Count -eq 2) 'Expected two successful orders'
+                        $id = $script:inventoryTestId
+                        $before = Invoke-Api GET "$products/products/$id/checkout"
+                        Assert-Status $before 200
+                        foreach ($orderId in $script:inventoryOrders) {
+                            foreach ($attempt in 1..2) {
+                                $cancelled = Invoke-Api PUT "$orders/orders/$orderId/status" @{status='cancelled'} $script:adminToken
+                                Assert-Status $cancelled 200
+                                Assert-That ($cancelled.Data.status -eq 'cancelled') 'Order not cancelled'
+                            }
+                        }
+                        $after = Invoke-Api GET "$products/products/$id/checkout"
+                        Assert-Status $after 200
+                        Assert-That ($after.Data.stock -eq 2 -and $after.Data.version -eq ($before.Data.version + 2)) 'Duplicate cancellation changed stock more than once'
+                        'Two cancelled orders restored exactly 2 units despite repeated cancellation'
+                    }
+                    Run-Test 'Inventory allocation is not a public route' {
+                        $r = Invoke-Api POST "$products/reservations/$([guid]::NewGuid())" @{items=@()} $script:access
+                        Assert-Status $r 404
+                        'HTTP 404'
+                    }
                 }
             }
             if ($script:demoOrder) {
@@ -410,10 +567,23 @@ const db = new PrismaClient();
             } else { Record-Skip 'Admin order fulfillment without payment' 'Demo order not available' }
         } else { Record-Skip 'Admin product checks' 'Admin setup or product category unavailable' }
     } finally {
+        if ($script:inventoryFixture -and $script:adminToken) {
+            Run-Test 'Retain second inventory fixture out of stock' {
+                $id = $script:inventoryFixture.id
+                $fresh = Invoke-Api GET "$products/products/$id/checkout"
+                Assert-Status $fresh 200
+                $r = Invoke-Api PUT "$products/products/$id" @{stock=0;featured=$false;expectedVersion=$fresh.Data.version} $script:adminToken
+                Assert-Status $r 200
+                Assert-That ($r.Data.stock -eq 0) 'Inventory fixture cleanup failed'
+                'Fixture retained, not purchasable'
+            }
+        }
         if ($script:adminProduct -and $script:adminToken) {
             Run-Test 'Leave synthetic product out of stock' {
                 $id = $script:adminProduct.id
-                $r = Invoke-Api PUT "$products/products/$id" @{stock=0;featured=$false} $script:adminToken
+                $fresh = Invoke-Api GET "$products/products/$id/checkout"
+                Assert-Status $fresh 200
+                $r = Invoke-Api PUT "$products/products/$id" @{stock=0;featured=$false;expectedVersion=$fresh.Data.version} $script:adminToken
                 Assert-Status $r 200
                 Assert-That ($r.Data.stock -eq 0 -and !$r.Data.featured) 'Fixture cleanup failed'
                 'Fixture retained, not purchasable'

@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { AuthRequest, ProductQuery } from "../types";
 import { getCache, setCache, clearCache } from "../utils/cache";
 import { Review } from "../models/Review";
@@ -14,7 +14,7 @@ export const getCheckoutProduct = async (req: Request, res: Response) => {
   try {
     const product = await prisma.product.findUnique({
       where: { id: req.params.id },
-      select: { id: true, name: true, price: true, stock: true, images: true },
+      select: { id: true, name: true, price: true, stock: true, images: true, version: true },
     });
     if (!product) return res.status(404).json({ error: "Product not found" });
     res.setHeader("Cache-Control", "no-store");
@@ -69,7 +69,8 @@ export const getProducts = async (req: AuthRequest, res: Response) => {
   const useCatalogCache = process.env.CATALOG_CACHE_ENABLED !== "false";
   if (useCatalogCache) {
     const cached = await getCache(cacheKey);
-    if (cached) {
+    // Cache entries from before Phase 7 have no version; reload them from PostgreSQL.
+    if (cached && Array.isArray(cached.products) && cached.products.every((p: { version?: number }) => Number.isInteger(p.version))) {
       res.setHeader("X-Catalog-Cache", "HIT");
       recordCatalogCache("hit");
       return res.json(cached);
@@ -116,7 +117,7 @@ export const getProductById = async (req: AuthRequest, res: Response) => {
 
   const cacheKey = `product:${id}`;
   const cached = await getCache(cacheKey);
-  if (cached) {
+  if (cached && Number.isInteger(cached.version)) {
     return res.json(cached);
   }
 
@@ -179,6 +180,10 @@ export const updateProduct = async (req: AuthRequest, res: Response) => {
   if (!existing) {
     return res.status(404).json({ error: "Product not found" });
   }
+  const expectedVersion = Number(req.body.expectedVersion);
+  if (existing.version !== expectedVersion) {
+    return res.status(409).json({ error: "Product changed; reload before editing", code: "VERSION_CONFLICT" });
+  }
 
   const data: any = {};
   if (name) data.name = name;
@@ -200,11 +205,21 @@ export const updateProduct = async (req: AuthRequest, res: Response) => {
     data.images = uploadedUrls;
   }
 
-  const product = await prisma.product.update({
-    where: { id },
-    data,
-    include: { category: true },
-  });
+  // Compare-and-swap in the database, not a process-local lock. All replicas share
+  // PostgreSQL; only a writer holding the current version can update this row.
+  let product;
+  try {
+    product = await prisma.product.update({
+      where: { id, version: expectedVersion },
+      data: { ...data, version: { increment: 1 } },
+      include: { category: true },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+      return res.status(409).json({ error: "Product changed; reload before editing", code: "VERSION_CONFLICT" });
+    }
+    throw error;
+  }
 
   await clearCache("products:*");
   await clearCache("categories");

@@ -23,9 +23,31 @@ model Product {
   comparePrice Float?
   images      String[]
   stock       Int      @default(0)
+  version     Int      @default(0)
   featured    Boolean  @default(false)
   categoryId  String
   category    Category @relation(fields: [categoryId], references: [id])
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  reservationItems InventoryReservationItem[]
+}
+
+// A durable operation key makes internal retries safe across all replicas.
+model InventoryReservation {
+  orderId     String @id
+  fingerprint String
+  state       String
+  items       InventoryReservationItem[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model InventoryReservationItem {
+  orderId    String
+  productId  String
+  quantity   Int
+  reservation InventoryReservation @relation(fields: [orderId], references: [orderId])
+  product     Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  @@id([orderId, productId])
+  @@index([productId])
 }

@@ -6,6 +6,8 @@ import { AuthRequest, CreateOrderBody, ORDER_STATUS_FLOW } from "../types";
 import { publishEvent } from "../utils/rabbitmq";
 import { generateInvoice } from "../utils/invoice";
 import { logger } from "../utils/logger";
+import { randomUUID } from "crypto";
+import { reserveInventory, releaseInventory } from "../utils/inventory";
 
 const prisma = new PrismaClient();
 const stripeKey = process.env.STRIPE_SECRET_KEY || "";
@@ -72,8 +74,24 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
   const shipping = subtotal > 100 ? 0 : 10;
   const total = (subtotalCents + shipping * 100) / 100;
 
-  const order = await prisma.order.create({
+  // Demo checkout allocates stock BEFORE creating an order. The product service
+  // owns the transaction; a stable generated order ID makes its internal retries safe.
+  const orderId = randomUUID();
+  const allocate = paymentMethod === "demo";
+  if (allocate) {
+    const allocation = await reserveInventory(orderId, items.map(item => ({
+      productId: item.productId, quantity: item.quantity, priceCents: Math.round(item.price * 100),
+    })));
+    if (allocation.status !== 200) {
+      const released = await releaseInventory(orderId);
+      if (released.status !== 200) logger.error(`Inventory compensation requires reconciliation: ${orderId}`);
+      return res.status(allocation.status).json({ error: allocation.message });
+    }
+  }
+  const create = () => prisma.order.create({
     data: {
+      id: orderId,
+      inventoryReserved: allocate,
       userId: req.user!.id,
       customerEmail: req.user!.email,
       subtotal,
@@ -92,6 +110,26 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
     },
     include: { items: true },
   });
+  let order;
+  try { order = await create(); }
+  catch (error) {
+    // The write may have committed before a connection error. Only compensate
+    // when a fresh read confirms that no order exists; otherwise retain inventory.
+    let existing;
+    try { existing = await prisma.order.findUnique({ where: { id: orderId }, include: { items: true } }); }
+    catch (lookupError) {
+      logger.error(`Order creation outcome unknown; reconcile ${orderId}`, lookupError);
+      throw error;
+    }
+    if (existing) order = existing;
+    else {
+      if (allocate) {
+        const released = await releaseInventory(orderId);
+        if (released.status !== 200) logger.error(`Inventory compensation requires reconciliation: ${orderId}`);
+      }
+      throw error;
+    }
+  }
 
   if (paymentMethod === "stripe" && stripe) {
     try {
@@ -199,6 +237,14 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
     return res.status(404).json({ error: "Order not found" });
   }
 
+  // Cancellation is retryable after a cross-service release failure.
+  if (status === "cancelled" && order.status === "cancelled" && order.inventoryReserved) {
+    const result = await releaseInventory(id);
+    if (result.status !== 200) return res.status(503).json({ error: "Order cancelled; inventory release pending, retry cancellation" });
+    const current = await prisma.order.findUnique({ where: { id }, include: { items: true } });
+    return res.json(current);
+  }
+
   const allowedTransitions = ORDER_STATUS_FLOW[order.status] || [];
   if (!allowedTransitions.includes(status)) {
     return res.status(400).json({
@@ -222,11 +268,16 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
     );
   }
 
-  const updated = await prisma.order.update({
-    where: { id },
+  const changed = await prisma.order.updateMany({
+    where: { id, status: order.status },
     data: updateData,
-    include: { items: true },
   });
+  if (changed.count !== 1) return res.status(409).json({ error: "Order status changed; reload before retrying" });
+  const updated = await prisma.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+  if (status === "cancelled" && order.inventoryReserved) {
+    const result = await releaseInventory(id);
+    if (result.status !== 200) return res.status(503).json({ error: "Order cancelled; inventory release pending, retry cancellation" });
+  }
 
   const eventMap: Record<string, string> = {
     confirmed: "order.confirmed",

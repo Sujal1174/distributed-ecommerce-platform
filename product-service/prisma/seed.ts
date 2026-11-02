@@ -1261,7 +1261,8 @@ async function seed(): Promise<void> {
         price: product.price,
         comparePrice: product.comparePrice,
         images: product.images,
-        stock: product.stock,
+        // Preserve live inventory on subsequent seed runs and invalidate stale versions.
+        version: { increment: 1 },
         featured: product.featured,
         categoryId,
       },

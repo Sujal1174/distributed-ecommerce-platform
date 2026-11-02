@@ -18,6 +18,8 @@ Phase 5 completes a [repeatable k6 catalog benchmark](docs/phase-5-performance-b
 
 Phase 6 implements and locally verifies [Prometheus and Grafana observability](docs/phase-6-monitoring-observability.md), with seven healthy scrape targets, per-replica discovery, backend HTTP and process metrics, catalog cache outcomes, notification outcomes and Nginx status. All 17 smoke checks, 30 distribution requests, 41 functional checks and observability checks passed.
 
+Phase 7 implements and locally verifies [optimistic concurrency control and transactional demo inventory allocation](docs/phase-7-optimistic-concurrency-control.md). Six competing product edits yielded one success and five conflicts; six demo orders competing for two units yielded exactly two orders and four conflicts, with zero remaining stock. Repeated cancellation restored inventory once per order. All 48 functional checks, 17 smoke checks, 30 distribution requests and observability checks passed. Real Stripe allocation and automatic crash reconciliation remain outside the verified scope.
+
 ---
 
 ## Architecture Overview

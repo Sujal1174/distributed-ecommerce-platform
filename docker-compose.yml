@@ -122,6 +122,8 @@ services:
       JWT_SECRET: super-secret-jwt-key-change-in-production
       PORT: 3002
       METRICS_PORT: "9464"
+      INVENTORY_PORT: "9465"
+      INVENTORY_INTERNAL_TOKEN: ${INVENTORY_INTERNAL_TOKEN:-local-inventory-demo-token}
       FRONTEND_URL: http://localhost:3000
     depends_on:
       product-schema:
@@ -147,6 +149,8 @@ services:
       - "3003"
     environment:
       PRODUCT_SERVICE_URL: http://product-service:3002
+      INVENTORY_SERVICE_URL: http://product-service:9465
+      INVENTORY_INTERNAL_TOKEN: ${INVENTORY_INTERNAL_TOKEN:-local-inventory-demo-token}
       CHECKOUT_MODE: demo
       DATABASE_URL: postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_orders
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_placeholder}

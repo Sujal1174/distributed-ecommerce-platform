@@ -8,6 +8,7 @@ import { connectRedis } from "./utils/cache";
 import { logger } from "./utils/logger";
 import { httpMetrics, startMetricsServer } from "./utils/metrics";
 import { errorHandler } from "./middlewares/errorHandler";
+import { startInventoryServer } from "./utils/inventoryServer";
 
 dotenv.config();
 
@@ -32,6 +33,7 @@ const start = async () => {
     app.listen(PORT, () => {
       logger.info(`Product service running on port ${PORT}`);
       startMetricsServer();
+      startInventoryServer();
     });
   } catch (error) {
     logger.error("Failed to start product service:", error);

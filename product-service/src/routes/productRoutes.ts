@@ -46,6 +46,10 @@ router.put(
   authorize("ADMIN"),
   upload.array("images", 5),
   [
+    body("expectedVersion").custom((value) =>
+      (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))) &&
+      Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 2147483646
+    ).withMessage("A valid expectedVersion is required"),
     body("name").optional().isString().bail().trim().notEmpty(),
     body("slug").optional().isString().bail().trim().notEmpty(),
     body("description").optional().isString().bail().trim().notEmpty(),

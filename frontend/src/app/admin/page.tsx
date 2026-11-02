@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { isAxiosError } from "axios";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRouter } from "next/navigation";
 import { productApi } from "@/lib/api";
@@ -17,6 +18,7 @@ export default function AdminPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingVersion, setEditingVersion] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState({
     name: "",
@@ -54,17 +56,25 @@ export default function AdminPage() {
         price: parseFloat(form.price),
         stock: parseInt(form.stock, 10),
       };
-      if (editingId) await productApi.put(`/products/${editingId}`, payload);
+      if (editingId) await productApi.put(`/products/${editingId}`, { ...payload, expectedVersion: editingVersion });
       else await productApi.post("/products", payload);
       setShowForm(false);
       setEditingId(null);
+      setEditingVersion(null);
       setForm({ name: "", slug: "", description: "", price: "", stock: "", categoryId: "", featured: false });
       await loadData();
-    } catch { setError("Unable to save product. Check the fields and try again."); }
+    } catch (err) {
+      if (isAxiosError(err) && err.response?.data?.code === "VERSION_CONFLICT") {
+        setError("This product changed while you were editing. Reload the page and reopen the product before saving.");
+      } else {
+        setError("Unable to save product. Check the fields and try again.");
+      }
+    }
   };
 
   const handleEdit = (product: Product) => {
     setEditingId(product.id);
+    setEditingVersion(product.version);
     setForm({ name: product.name, slug: product.slug, description: product.description, price: String(product.price), stock: String(product.stock), categoryId: product.categoryId, featured: product.featured });
     setShowForm(true);
   };
