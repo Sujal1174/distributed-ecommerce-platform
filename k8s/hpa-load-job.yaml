@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: product-hpa-load-
+  namespace: ecommerce-k8s
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 210
+  template:
+    metadata:
+      labels:
+        app: hpa-load-generator
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:1.5.0
+          imagePullPolicy: IfNotPresent
+          args: ["run", "--quiet", "/scripts/load.js"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 64Mi
+            limits:
+              cpu: "2"
+              memory: 256Mi
+          volumeMounts:
+            - name: load-script
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: load-script
+          configMap:
+            name: hpa-load-script

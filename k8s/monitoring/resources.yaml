@@ -1,0 +1,360 @@
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "product-metrics"
+spec:
+  clusterIP: "None"
+  selector:
+    app: "product-service"
+  ports:
+    -
+      name: "metrics"
+      port: 9464
+      targetPort: 9464
+---
+apiVersion: "v1"
+kind: "PersistentVolumeClaim"
+metadata:
+  name: "prometheus-data"
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "hostpath"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "prometheus"
+spec:
+  selector:
+    app: "prometheus"
+  ports:
+    -
+      name: "http"
+      port: 9090
+      targetPort: 9090
+---
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "prometheus"
+  labels:
+    app: "prometheus"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "prometheus"
+  strategy:
+    type: "Recreate"
+  template:
+    metadata:
+      labels:
+        app: "prometheus"
+    spec:
+      initContainers:
+        -
+          name: "initialize-volume-permissions"
+          image: "prom/prometheus:v3.5.0"
+          imagePullPolicy: "IfNotPresent"
+          command:
+            - "/bin/sh"
+            - "-c"
+            - "chown -R 65534:65534 /prometheus"
+          securityContext:
+            runAsUser: 0
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "16Mi"
+            limits:
+              cpu: "250m"
+              memory: "64Mi"
+          volumeMounts:
+            -
+              name: "data"
+              mountPath: "/prometheus"
+      containers:
+        -
+          name: "prometheus"
+          image: "prom/prometheus:v3.5.0"
+          imagePullPolicy: "IfNotPresent"
+          ports:
+            -
+              name: "http"
+              containerPort: 9090
+          args:
+            - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--storage.tsdb.retention.time=7d"
+            - "--storage.tsdb.retention.size=512MB"
+          volumeMounts:
+            -
+              name: "data"
+              mountPath: "/prometheus"
+            -
+              name: "config"
+              mountPath: "/etc/prometheus/prometheus.yml"
+              subPath: "prometheus.yml"
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              port: "http"
+              path: "/-/ready"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              port: "http"
+              path: "/-/ready"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              port: "http"
+              path: "/-/healthy"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        -
+          name: "data"
+          persistentVolumeClaim:
+            claimName: "prometheus-data"
+        -
+          name: "config"
+          configMap:
+            name: "prometheus-config"
+---
+apiVersion: "v1"
+kind: "PersistentVolumeClaim"
+metadata:
+  name: "grafana-data"
+spec:
+  accessModes:
+    - "ReadWriteOnce"
+  resources:
+    requests:
+      storage: "1Gi"
+  storageClassName: "hostpath"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "grafana"
+spec:
+  selector:
+    app: "grafana"
+  ports:
+    -
+      name: "http"
+      port: 3000
+      targetPort: 3000
+---
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "grafana"
+  labels:
+    app: "grafana"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "grafana"
+  strategy:
+    type: "Recreate"
+  template:
+    metadata:
+      labels:
+        app: "grafana"
+    spec:
+      initContainers:
+        -
+          name: "initialize-volume-permissions"
+          image: "grafana/grafana:12.0.2"
+          imagePullPolicy: "IfNotPresent"
+          command:
+            - "/bin/sh"
+            - "-c"
+            - "chown -R 472:0 /var/lib/grafana"
+          securityContext:
+            runAsUser: 0
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "16Mi"
+            limits:
+              cpu: "250m"
+              memory: "64Mi"
+          volumeMounts:
+            -
+              name: "data"
+              mountPath: "/var/lib/grafana"
+      containers:
+        -
+          name: "grafana"
+          image: "grafana/grafana:12.0.2"
+          imagePullPolicy: "IfNotPresent"
+          ports:
+            -
+              name: "http"
+              containerPort: 3000
+          env:
+            -
+              name: "GF_SECURITY_ADMIN_USER"
+              value: "admin"
+            -
+              name: "GF_SECURITY_ADMIN_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "grafana-credentials"
+                  key: "password"
+            -
+              name: "GF_USERS_ALLOW_SIGN_UP"
+              value: "false"
+          volumeMounts:
+            -
+              name: "data"
+              mountPath: "/var/lib/grafana"
+            -
+              name: "datasource"
+              mountPath: "/etc/grafana/provisioning/datasources/prometheus.yml"
+              subPath: "prometheus.yml"
+              readOnly: true
+            -
+              name: "provider"
+              mountPath: "/etc/grafana/provisioning/dashboards/ecommerce.yml"
+              subPath: "ecommerce.yml"
+              readOnly: true
+            -
+              name: "dashboard"
+              mountPath: "/var/lib/grafana/dashboards"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              port: "http"
+              path: "/api/health"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              port: "http"
+              path: "/api/health"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              port: "http"
+              path: "/api/health"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        -
+          name: "data"
+          persistentVolumeClaim:
+            claimName: "grafana-data"
+        -
+          name: "datasource"
+          configMap:
+            name: "grafana-datasource"
+        -
+          name: "provider"
+          configMap:
+            name: "grafana-provider"
+        -
+          name: "dashboard"
+          configMap:
+            name: "grafana-dashboard"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "nginx-exporter"
+spec:
+  selector:
+    app: "nginx-exporter"
+  ports:
+    -
+      name: "http"
+      port: 9113
+      targetPort: 9113
+---
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "nginx-exporter"
+  labels:
+    app: "nginx-exporter"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "nginx-exporter"
+  strategy:
+    type: "RollingUpdate"
+  template:
+    metadata:
+      labels:
+        app: "nginx-exporter"
+    spec:
+      containers:
+        -
+          name: "nginx-exporter"
+          image: "nginx/nginx-prometheus-exporter:1.4.0"
+          imagePullPolicy: "IfNotPresent"
+          ports:
+            -
+              name: "http"
+              containerPort: 9113
+          args:
+            - "--nginx.scrape-uri=http://api-gateway:8081/stub_status"
+          resources:
+            requests:
+              cpu: "25m"
+              memory: "32Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+          startupProbe:
+            httpGet:
+              port: "http"
+              path: "/metrics"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              port: "http"
+              path: "/metrics"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              port: "http"
+              path: "/metrics"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3

@@ -20,6 +20,8 @@ Phase 6 implements and locally verifies [Prometheus and Grafana observability](d
 
 Phase 7 implements and locally verifies [optimistic concurrency control and transactional demo inventory allocation](docs/phase-7-optimistic-concurrency-control.md). Six competing product edits yielded one success and five conflicts; six demo orders competing for two units yielded exactly two orders and four conflicts, with zero remaining stock. Repeated cancellation restored inventory once per order. All 48 functional checks, 17 smoke checks, 30 distribution requests and observability checks passed. Real Stripe allocation and automatic crash reconciliation remain outside the verified scope.
 
+Phase 8 implements and locally verifies a [Kubernetes deployment](docs/phase-8-kubernetes-deployment.md) in an isolated namespace, preserving the existing Compose databases. Core services, monitoring, Ingress, manual scaling, Pod self-healing and rolling restart passed, with 73/73 catalog probes successful during the orchestration experiment. CPU-based autoscaling automatically changed the product Deployment from three to five and back to three ready Pods. The HPA load run completed 73,274 HTTP requests without HTTP errors, but dropped 70,775 scheduled iterations at the load generator's VU ceiling. Final smoke verification passed. Cloud deployment and production-grade availability remain outside the verified scope.
+
 ---
 
 ## Architecture Overview
