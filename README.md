@@ -22,6 +22,8 @@ Phase 7 implements and locally verifies [optimistic concurrency control and tran
 
 Phase 8 implements and locally verifies a [Kubernetes deployment](docs/phase-8-kubernetes-deployment.md) in an isolated namespace, preserving the existing Compose databases. Core services, monitoring, Ingress, manual scaling, Pod self-healing and rolling restart passed, with 73/73 catalog probes successful during the orchestration experiment. CPU-based autoscaling automatically changed the product Deployment from three to five and back to three ready Pods. The HPA load run completed 73,274 HTTP requests without HTTP errors, but dropped 70,775 scheduled iterations at the load generator's VU ceiling. Final smoke verification passed. Cloud deployment and production-grade availability remain outside the verified scope.
 
+Phase 9 implements and locally verifies [Stripe sandbox checkout](docs/phase-9-stripe-test-payments.md) with hosted payment pages, test-only credentials in a Kubernetes Secret, signature and amount validation, transactional inventory reservation, conditional payment confirmation, and cancellation after provider-confirmed expiry. All 18 unit tests passed. A USD 85.99 sandbox payment and its notification were verified, a declined payment restored stock exactly once after cancellation, and four controlled duplicate webhook replays left order and inventory state unchanged with no additional confirmation emails observed over 60 seconds. Live payments, refunds and automatic crash reconciliation are not implemented; demo checkout remains the default configuration.
+
 ---
 
 ## Architecture Overview

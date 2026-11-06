@@ -60,6 +60,9 @@ export interface Order {
   shipping: number;
   discount: number;
   status: string;
+  paymentMethod?: "demo" | "stripe";
+  paidAt?: string | null;
+  checkoutSessionId?: string | null;
   shippingAddress: Address;
   trackingNumber?: string;
   estimatedDelivery?: string;

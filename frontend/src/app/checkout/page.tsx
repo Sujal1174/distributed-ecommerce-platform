@@ -17,11 +17,11 @@ export default function CheckoutPage() {
   const { user } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
-  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [mode, setMode] = useState<"demo" | "stripe" | "unavailable">("unavailable");
   const [error, setError] = useState("");
   useEffect(() => {
     orderApi.get("/checkout/config")
-      .then(({ data }) => setDemoEnabled(data.mode === "demo"))
+      .then(({ data }) => setMode(data.mode === "demo" || data.mode === "stripe" ? data.mode : "unavailable"))
       .catch(() => setError("Checkout is temporarily unavailable."));
   }, []);
   const [form, setForm] = useState({
@@ -56,7 +56,7 @@ export default function CheckoutPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!demoEnabled || loading) return;
+    if (mode === "unavailable" || loading) return;
     setLoading(true);
     setError("");
 
@@ -70,14 +70,23 @@ export default function CheckoutPage() {
           image: item.image,
         })),
         shippingAddress: form,
-        paymentMethod: "demo",
+        paymentMethod: mode,
       });
 
       clearCart();
-      router.push(`/account/orders/${data.order.id}`);
+      if (mode === "stripe" && typeof data.checkoutUrl === "string" && data.checkoutUrl.startsWith("https://checkout.stripe.com/")) {
+        window.location.assign(data.checkoutUrl);
+      } else {
+        router.push(`/account/orders/${data.order.id}`);
+      }
     } catch (err) {
-      console.error("Checkout failed:", err);
-      setError(axios.isAxiosError(err) ? err.response?.data?.error || "Checkout failed. Please check your cart and try again." : "Checkout failed. Please try again.");
+      const existingOrderId = axios.isAxiosError(err) ? err.response?.data?.orderId : null;
+      if (mode === "stripe" && typeof existingOrderId === "string" && /^[a-f0-9-]{36}$/i.test(existingOrderId)) {
+        clearCart();
+        router.push(`/account/orders/${existingOrderId}`);
+        return;
+      }
+      setError(axios.isAxiosError(err) && err.response?.data?.error ? err.response.data.error : mode === "stripe" ? "Checkout outcome unknown. Check your orders before retrying." : "Checkout failed. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -134,9 +143,9 @@ export default function CheckoutPage() {
           </Card>
 
           {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-          <p className="text-sm text-muted-foreground">{demoEnabled ? "Demo checkout: no money will be charged." : "Demo checkout is unavailable. Card payments are not enabled in this storefront."}</p>
-          <Button type="submit" size="lg" className="w-full" disabled={loading || !demoEnabled}>
-            {loading ? "Processing..." : "Place demo order"}
+          <p className="text-sm text-muted-foreground">{mode === "demo" ? "Demo checkout: no money will be charged." : mode === "stripe" ? "Stripe test checkout: use test card details only. No real payment will be charged." : "Checkout is temporarily unavailable."}</p>
+          <Button type="submit" size="lg" className="w-full" disabled={loading || mode === "unavailable"}>
+            {loading ? "Processing..." : mode === "stripe" ? "Continue to Stripe (test mode)" : "Place demo order"}
           </Button>
         </form>
 

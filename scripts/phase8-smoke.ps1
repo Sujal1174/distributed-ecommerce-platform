@@ -1,5 +1,5 @@
 # Kubernetes-specific verification. Optional demo writes only to Kubernetes storage.
-param([switch]$CreateTestOrder, [ValidateRange(1,20)][int]$ExpectedReplicas = 3)
+param([switch]$CreateTestOrder, [switch]$ExpectStripe, [ValidateRange(1,20)][int]$ExpectedReplicas = 3)
 $ErrorActionPreference = 'Stop'
 $ns = 'ecommerce-k8s'
 $gateway = 'http://127.0.0.1:8080'
@@ -51,6 +51,7 @@ Promise.all(ips.map(async ip => {
     @(ConvertFrom-Json ($json -join ''))
 }
 try {
+    if ($ExpectStripe -and $CreateTestOrder) { throw 'Demo order creation is not supported with -ExpectStripe' }
     $pods = (Kube get pods -l app=product-service -o json | ConvertFrom-Json).items
     $ready = @($pods | Where-Object { $_.status.conditions | Where-Object { $_.type -eq 'Ready' -and $_.status -eq 'True' } })
     Check ($ready.Count -eq $ExpectedReplicas) "$ExpectedReplicas ready product Pods"
@@ -97,7 +98,16 @@ try {
     $null = Api POST "$catalog/reservations/$([guid]::NewGuid())" 404 @{items=@()}
     Check $true 'Auth, missing product and private route protections'
     $mode = Api GET "$orders/checkout/config" 200
-    Check ($mode.mode -eq 'demo') 'Unpaid demo checkout mode'
+    if ($ExpectStripe) {
+        Check ($mode.mode -eq 'stripe') 'Stripe test checkout mode enabled'
+        $null = Api POST "$orders/webhook/stripe" 400 @{type='checkout.session.completed'}
+        Check $true 'Unsigned Stripe webhook rejected'
+        $null = Api POST "$orders/orders/unknown/payment" 401 @{}
+        $null = Api POST "$orders/orders/unknown/payment/cancel" 401 @{}
+        Check $true 'Payment resume and cancellation require authentication'
+    } else {
+        Check ($mode.mode -eq 'demo') 'Unpaid demo checkout mode'
+    }
     $null = Invoke-RestMethod 'http://127.0.0.1:8025/api/v2/messages?limit=1' -TimeoutSec 10
     Check $true 'MailHog accessible'
 

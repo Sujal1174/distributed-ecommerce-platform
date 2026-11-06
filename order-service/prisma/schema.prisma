@@ -18,6 +18,8 @@ model Order {
   discount        Float     @default(0)
   status          String    @default("pending")
   paymentIntentId String?
+  paymentMethod   String   @default("demo")
+  checkoutSessionId String?
   shippingAddress Json?
   trackingNumber  String?
   estimatedDelivery DateTime?

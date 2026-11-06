@@ -8,16 +8,28 @@ import { generateInvoice } from "../utils/invoice";
 import { logger } from "../utils/logger";
 import { randomUUID } from "crypto";
 import { reserveInventory, releaseInventory } from "../utils/inventory";
+import { checkoutMode, stripe, webhookSecret, createCheckoutSession, matchesOrder, canCancelExpired } from "../utils/stripeCheckout";
 
 const prisma = new PrismaClient();
-const stripeKey = process.env.STRIPE_SECRET_KEY || "";
-const stripe = stripeKey.startsWith("sk_live") || stripeKey.startsWith("sk_test_") && !stripeKey.includes("placeholder")
-  ? new Stripe(stripeKey)
-  : null;
-const checkoutMode = process.env.CHECKOUT_MODE || "stripe";
-
 export const getCheckoutConfig = (_req: AuthRequest, res: Response) =>
-  res.json({ mode: checkoutMode === "demo" ? "demo" : "stripe" });
+  res.json({ mode: checkoutMode === "demo" ? "demo" : stripe ? "stripe" : "unavailable" });
+
+// Only disclose the hosted URL after its identity is persisted locally.
+async function checkoutUrl(order: Awaited<ReturnType<typeof loadOrder>>) {
+  if (!stripe || !order || order.paymentMethod !== "stripe" || order.status !== "pending" || order.paidAt || !order.inventoryReserved) return null;
+  if (!order.checkoutSessionId && Date.now() - order.createdAt.getTime() >= 29 * 60 * 1000) return null;
+  const session = order.checkoutSessionId
+    ? await stripe.checkout.sessions.retrieve(order.checkoutSessionId)
+    : await createCheckoutSession(order);
+  if (!matchesOrder(session, order) || session.status !== "open" || session.payment_status !== "unpaid" || !session.url) return null;
+  const changed = await prisma.order.updateMany({
+    where: { id: order.id, status: "pending", paidAt: null, OR: [{ checkoutSessionId: null }, { checkoutSessionId: session.id }] },
+    data: { checkoutSessionId: session.id },
+  });
+  return changed.count === 1 ? session.url : null;
+}
+
+const loadOrder = (id: string) => prisma.order.findUnique({ where: { id }, include: { items: true } });
 
 export const createOrder = async (req: AuthRequest, res: Response) => {
   const errors = validationResult(req);
@@ -74,10 +86,10 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
   const shipping = subtotal > 100 ? 0 : 10;
   const total = (subtotalCents + shipping * 100) / 100;
 
-  // Demo checkout allocates stock BEFORE creating an order. The product service
+  // Both checkout modes allocate stock BEFORE creating an order. The product service
   // owns the transaction; a stable generated order ID makes its internal retries safe.
   const orderId = randomUUID();
-  const allocate = paymentMethod === "demo";
+  const allocate = true;
   if (allocate) {
     const allocation = await reserveInventory(orderId, items.map(item => ({
       productId: item.productId, quantity: item.quantity, priceCents: Math.round(item.price * 100),
@@ -92,6 +104,7 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
     data: {
       id: orderId,
       inventoryReserved: allocate,
+      paymentMethod,
       userId: req.user!.id,
       customerEmail: req.user!.email,
       subtotal,
@@ -133,17 +146,9 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
 
   if (paymentMethod === "stripe" && stripe) {
     try {
-      const paymentIntent = await stripe.paymentIntents.create({
-        amount: Math.round(total * 100),
-        currency: "usd",
-        metadata: { orderId: order.id },
-      });
-
-      const updatedOrder = await prisma.order.update({
-        where: { id: order.id },
-        data: { paymentIntentId: paymentIntent.id },
-        include: { items: true },
-      });
+      const url = await checkoutUrl(order);
+      if (!url) return res.status(409).json({ error: "Checkout session unavailable; inspect the existing order", orderId: order.id });
+      const updatedOrder = await loadOrder(order.id);
 
       await publishEvent("order.created", {
         orderId: order.id,
@@ -156,11 +161,13 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
       logger.info(`Order created with Stripe: ${order.id}`);
       return res.status(201).json({
         order: updatedOrder,
-        clientSecret: paymentIntent.client_secret,
+        checkoutUrl: url,
       });
-    } catch (stripeError) {
-      logger.error("Stripe payment initialization failed:", stripeError);
-      return res.status(502).json({ error: "Unable to initialize Stripe payment", orderId: order.id });
+    } catch {
+      // Do not release stock on an ambiguous Stripe request outcome. The owner
+      // can reopen the same order and retry with its stable idempotency key.
+      logger.error(`Stripe checkout initialization failed; inspect order ${order.id}`);
+      return res.status(502).json({ error: "Unable to initialize Stripe payment; retry from the existing order", orderId: order.id });
     }
   }
 
@@ -174,6 +181,64 @@ export const createOrder = async (req: AuthRequest, res: Response) => {
 
   logger.info(`Order created: ${order.id}`);
   return res.status(201).json({ order, paymentMode: "demo" });
+};
+
+export const resumePayment = async (req: AuthRequest, res: Response) => {
+  const order = await loadOrder(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found" });
+  if (order.userId !== req.user!.id) return res.status(403).json({ error: "Access denied" });
+  if (!stripe) return res.status(503).json({ error: "Stripe test checkout unavailable" });
+  try {
+    const url = await checkoutUrl(order);
+    if (!url) return res.status(409).json({ error: "Order is not payable; reload its status" });
+    return res.json({ checkoutUrl: url });
+  } catch {
+    logger.error(`Unable to resume Stripe checkout ${order.id}`);
+    return res.status(502).json({ error: "Unable to resume payment; retry later" });
+  }
+};
+
+// An expired, unpaid session is the only evidence used to cancel a Stripe
+// order. This path is shared by the owner endpoint and the expiry webhook.
+async function cancelExpired(order: NonNullable<Awaited<ReturnType<typeof loadOrder>>>, session: Stripe.Checkout.Session) {
+  if (!canCancelExpired(session, order)) {
+    return { status: 409, message: "Payment is not safely cancellable" };
+  }
+  await prisma.order.updateMany({
+    where: { id: order.id, status: "pending", paidAt: null, OR: [{ checkoutSessionId: null }, { checkoutSessionId: session.id }] },
+    data: { status: "cancelled", checkoutSessionId: session.id },
+  });
+  const current = await loadOrder(order.id);
+  if (current?.status !== "cancelled" || current.paidAt || current.checkoutSessionId !== session.id) {
+    return { status: 409, message: "Order state changed; reload before retrying" };
+  }
+  const released = await releaseInventory(order.id);
+  return released.status === 200 ? { status: 200, message: "" } : { status: 503, message: "Order cancelled; inventory release pending, retry cancellation" };
+}
+
+export const cancelPayment = async (req: AuthRequest, res: Response) => {
+  const order = await loadOrder(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found" });
+  if (order.userId !== req.user!.id) return res.status(403).json({ error: "Access denied" });
+  if (order.paymentMethod !== "stripe" || order.paidAt || !["pending", "cancelled"].includes(order.status)) {
+    return res.status(409).json({ error: "Only unpaid Stripe orders can be cancelled" });
+  }
+  if (!stripe) return res.status(503).json({ error: "Stripe test checkout unavailable" });
+  if (!order.checkoutSessionId) return res.status(409).json({ error: "Session identity unavailable; try resuming payment or contact support" });
+  try {
+    let session = await stripe.checkout.sessions.retrieve(order.checkoutSessionId);
+    if (!matchesOrder(session, order)) return res.status(409).json({ error: "Checkout session does not match order" });
+    if (session.status === "open" && session.payment_status === "unpaid") {
+      try { session = await stripe.checkout.sessions.expire(session.id); }
+      catch { session = await stripe.checkout.sessions.retrieve(session.id); }
+    }
+    const result = await cancelExpired(order, session);
+    if (result.status !== 200) return res.status(result.status).json({ error: result.message });
+    return res.json(await loadOrder(order.id));
+  } catch {
+    logger.error(`Unable to cancel Stripe checkout ${order.id}`);
+    return res.status(502).json({ error: "Unable to verify cancellation; retry later" });
+  }
 };
 
 export const getOrders = async (req: AuthRequest, res: Response) => {
@@ -237,6 +302,10 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
     return res.status(404).json({ error: "Order not found" });
   }
 
+  if (status === "cancelled" && (order.paymentMethod === "stripe" || order.paymentIntentId)) {
+    return res.status(409).json({ error: "Stripe orders require payment-aware cancellation; paid orders cannot be cancelled here" });
+  }
+
   // Cancellation is retryable after a cross-service release failure.
   if (status === "cancelled" && order.status === "cancelled" && order.inventoryReserved) {
     const result = await releaseInventory(id);
@@ -256,7 +325,7 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response) => {
   const updateData: any = { status };
 
   // Fulfillment status is not proof of payment; only the payment webhook sets paidAt.
-  if (status === "confirmed" && (checkoutMode !== "demo" || order.paymentIntentId) && !order.paidAt) {
+  if (status === "confirmed" && (order.paymentMethod === "stripe" || order.paymentIntentId) && !order.paidAt) {
     return res.status(409).json({ error: "Payment has not been confirmed" });
   }
 
@@ -377,26 +446,36 @@ export const stripeWebhook = async (req: AuthRequest, res: Response) => {
     event = stripe.webhooks.constructEvent(
       req.body,
       sig,
-      process.env.STRIPE_WEBHOOK_SECRET || ""
+      webhookSecret
     );
   } catch {
     return res.status(400).json({ error: "Invalid signature" });
   }
 
-  if (event.type === "payment_intent.succeeded") {
-    const paymentIntent = event.data.object as Stripe.PaymentIntent;
-    const orderId = paymentIntent.metadata.orderId;
-
-    if (orderId) {
-      const order = await prisma.order.update({
-        where: { id: orderId },
-        data: { status: "confirmed", paidAt: new Date() },
-      });
-
-      await publishEvent("payment.confirmed", { orderId, userId: order.userId, customerEmail: order.customerEmail });
-      logger.info(`Payment confirmed for order ${orderId}`);
+  if (event.livemode) return res.status(400).json({ error: "Live events are not supported" });
+  if (event.type !== "checkout.session.completed" && event.type !== "checkout.session.expired") return res.json({ received: true });
+  const snapshot = event.data.object as Stripe.Checkout.Session;
+  const orderId = snapshot.metadata?.orderId;
+  if (!orderId) return res.json({ received: true });
+  const order = await loadOrder(orderId);
+  if (!order) return res.json({ received: true });
+  const session = await stripe.checkout.sessions.retrieve(snapshot.id);
+  if (!matchesOrder(session, order)) return res.status(400).json({ error: "Checkout session does not match order" });
+  if (event.type === "checkout.session.completed" && session.status === "complete" && session.payment_status === "paid" && typeof session.payment_intent === "string") {
+    // Compare-and-set: only the first valid event confirms the pending order.
+    const changed = await prisma.order.updateMany({
+      where: { id: orderId, status: "pending", paidAt: null, OR: [{ checkoutSessionId: null }, { checkoutSessionId: session.id }] },
+      data: { status: "confirmed", paidAt: new Date(), checkoutSessionId: session.id, paymentIntentId: session.payment_intent },
+    });
+    if (changed.count === 1) {
+      // Best-effort notification; no transactional outbox in this local project.
+      try { await publishEvent("payment.confirmed", { orderId, userId: order.userId, customerEmail: order.customerEmail }); }
+      catch { logger.error(`Payment confirmed but notification publish failed: ${orderId}`); }
+      logger.info(`Test payment confirmed for order ${orderId}`);
     }
+  } else if (event.type === "checkout.session.expired" && session.status === "expired" && session.payment_status === "unpaid") {
+    const result = await cancelExpired(order, session);
+    if (result.status !== 200) return res.status(result.status).json({ error: result.message });
   }
-
   return res.json({ received: true });
 };

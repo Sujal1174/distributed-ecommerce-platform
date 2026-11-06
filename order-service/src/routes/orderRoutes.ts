@@ -9,6 +9,8 @@ import {
   getOrderTracking,
   downloadInvoice,
   stripeWebhook,
+  resumePayment,
+  cancelPayment,
 } from "../controllers/orderController";
 import { authenticate, authorize } from "../middlewares/auth";
 import { asyncHandler } from "../utils/asyncHandler";
@@ -38,6 +40,8 @@ router.post(
 
 router.get("/orders", authenticate, asyncHandler(getOrders));
 router.get("/orders/:id", authenticate, asyncHandler(getOrderById));
+router.post("/orders/:id/payment", authenticate, asyncHandler(resumePayment));
+router.post("/orders/:id/payment/cancel", authenticate, asyncHandler(cancelPayment));
 router.get("/orders/:id/tracking", authenticate, asyncHandler(getOrderTracking));
 router.get("/orders/:id/invoice", authenticate, asyncHandler(downloadInvoice));
 
