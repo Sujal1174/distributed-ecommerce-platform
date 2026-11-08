@@ -1,567 +1,214 @@
-# E-Commerce Microservices
+# Distributed E-Commerce Platform
 
-![CI/CD](https://img.shields.io/badge/CI/CD-GitHub%20Actions-blue)
-![Version](https://img.shields.io/badge/version-1.0.0-green)
-![License](https://img.shields.io/badge/license-MIT-orange)
+A full-stack e-commerce application extended into a locally verified distributed-systems portfolio project. It combines independent backend services, an Nginx API gateway, replicated catalog servers, event-driven notifications, transactional inventory allocation, Stripe sandbox checkout, and Kubernetes orchestration.
 
-A modern, scalable e-commerce platform built with microservices architecture. Each service is independently deployable, has its own database, and communicates via REST APIs and message queuing.
+**Scope:** developed and tested locally on Docker Desktop, and deployed and smoke-tested on a single AWS EC2 instance via private SSH tunnels. Real-money payments, public HTTPS hosting and production-grade availability are not claimed.
 
-This fork is being stabilized and extended as a distributed-systems portfolio project. The local Docker Compose configuration uses **unpaid demo checkout** and MailHog; it does not process card payments. See [Phase 1 baseline](docs/phase-1-baseline.md) for verified functionality, changes, regression commands and known limitations. Original project: [andrelima28439/ecommerce-microservices](https://github.com/andrelima28439/ecommerce-microservices), MIT license.
-
-Phase 2 introduces a locally verified [Nginx API gateway](docs/phase-2-api-gateway.md) on `http://localhost:8080`, with 15 smoke and 41 functional regression checks passed through the gateway.
-
-Phase 3 implements and locally verifies [horizontal scaling of the product service](docs/phase-3-horizontal-scaling.md) to three replicas, Nginx round-robin load balancing, bounded read recovery, and replica restoration. All 210 catalog requests across the final three controlled fault trials and all 41 functional regression checks succeeded.
-
-Phase 4 implements and locally verifies [gateway rate limiting](docs/phase-4-rate-limiting.md) with a tighter authentication POST budget, shared client-IP API limits, and HTTP 429 responses. All 17 smoke checks, 30 replica-distribution requests, and 41 functional regression checks passed after the change.
-
-Phase 5 completes a [repeatable k6 catalog benchmark](docs/phase-5-performance-benchmarking.md): 327,744 successful measured requests across 16 local trials with zero observed errors. At 30 VUs, three warm-cache replicas averaged 2.02x successful throughput and 42.5% lower mean per-trial p95 latency versus one warm-cache replica. Post-benchmark regression passed 17 smoke checks, 30 distribution requests and 41 functional checks.
-
-Phase 6 implements and locally verifies [Prometheus and Grafana observability](docs/phase-6-monitoring-observability.md), with seven healthy scrape targets, per-replica discovery, backend HTTP and process metrics, catalog cache outcomes, notification outcomes and Nginx status. All 17 smoke checks, 30 distribution requests, 41 functional checks and observability checks passed.
-
-Phase 7 implements and locally verifies [optimistic concurrency control and transactional demo inventory allocation](docs/phase-7-optimistic-concurrency-control.md). Six competing product edits yielded one success and five conflicts; six demo orders competing for two units yielded exactly two orders and four conflicts, with zero remaining stock. Repeated cancellation restored inventory once per order. All 48 functional checks, 17 smoke checks, 30 distribution requests and observability checks passed. Real Stripe allocation and automatic crash reconciliation remain outside the verified scope.
-
-Phase 8 implements and locally verifies a [Kubernetes deployment](docs/phase-8-kubernetes-deployment.md) in an isolated namespace, preserving the existing Compose databases. Core services, monitoring, Ingress, manual scaling, Pod self-healing and rolling restart passed, with 73/73 catalog probes successful during the orchestration experiment. CPU-based autoscaling automatically changed the product Deployment from three to five and back to three ready Pods. The HPA load run completed 73,274 HTTP requests without HTTP errors, but dropped 70,775 scheduled iterations at the load generator's VU ceiling. Final smoke verification passed. Cloud deployment and production-grade availability remain outside the verified scope.
-
-Phase 9 implements and locally verifies [Stripe sandbox checkout](docs/phase-9-stripe-test-payments.md) with hosted payment pages, test-only credentials in a Kubernetes Secret, signature and amount validation, transactional inventory reservation, conditional payment confirmation, and cancellation after provider-confirmed expiry. All 18 unit tests passed. A USD 85.99 sandbox payment and its notification were verified, a declined payment restored stock exactly once after cancellation, and four controlled duplicate webhook replays left order and inventory state unchanged with no additional confirmation emails observed over 60 seconds. Live payments, refunds and automatic crash reconciliation are not implemented; demo checkout remains the default configuration.
-
----
-
-## Architecture Overview
+## Architecture
 
 ```mermaid
-graph TB
-    subgraph "Frontend"
-        NEXT[Next.js App<br/>Port 3000]
+flowchart TB
+    B["Browser"]
+    T["Traefik Ingress"]
+    S["Stripe sandbox"]
+    CLI["Local Stripe CLI listener"]
+    B -->|"localhost:8080"| T
+    B -->|"Hosted Checkout"| S
+    S -.->|"Test events"| CLI
+    CLI -->|"Signed webhook via Ingress"| T
+    subgraph K["Local Kubernetes - ecommerce-k8s"]
+        F["Next.js frontend"]
+        G["Nginx API gateway"]
+        A["Auth service"]
+        O["Order service"]
+        PS["Product ClusterIP Service"]
+        P1["Product Pod 1"]
+        P2["Product Pod 2"]
+        P3["Product Pod 3"]
+        R["RabbitMQ"]
+        N["Notification worker"]
+        M["MailHog"]
+        PG[("PostgreSQL: auth, products, orders DBs")]
+        MG[("MongoDB: reviews and notifications")]
+        RC[("Redis: catalog cache")]
+        G -->|"/api/auth"| A
+        G -->|"/api/catalog"| PS
+        G -->|"/api/order"| O
+        O -->|"Fresh reads and private inventory API"| PS
+        PS --> P1
+        PS --> P2
+        PS --> P3
+        A --> PG
+        O --> PG
+        P1 --> PG & MG & RC
+        P2 --> PG & MG & RC
+        P3 --> PG & MG & RC
+        O -->|"Order events"| R
+        R --> N
+        N --> MG
+        N --> M
     end
-
-    subgraph "Application Services"
-        AUTH[Auth Service<br/>Port 3001]
-        PROD[Product Service<br/>Port 3002]
-        ORDER[Order Service<br/>Port 3003]
-        NOTIF[Notification Service]
-    end
-
-    subgraph "Data Stores"
-        PG[(PostgreSQL<br/>Per-service DBs)]
-        MONGO[(MongoDB<br/>Products / Notifications)]
-        REDIS[(Redis<br/>Cache Layer)]
-    end
-
-    subgraph "Infrastructure"
-        RABBIT[RabbitMQ<br/>Message Broker]
-        STRIPE[Stripe<br/>Payment Gateway]
-        MAIL[MailHog<br/>Email Preview]
-        CLOUD[Cloudinary<br/>Image Uploads]
-    end
-
-    NEXT --> GW[Nginx API Gateway<br/>Port 8080]
-    GW --> AUTH
-    GW --> PROD
-    GW --> ORDER
-    ORDER --> PROD
-
-    AUTH --> PG
-    PROD --> PG
-    PROD --> MONGO
-    PROD --> REDIS
-    PROD --> CLOUD
-    ORDER --> PG
-    ORDER --> STRIPE
-    ORDER --> RABBIT
-    RABBIT --> NOTIF
-    NOTIF --> MONGO
-    NOTIF --> MAIL
+    T -->|"/"| F
+    T -->|"/api, /health"| G
+    O -->|"Checkout Session API"| S
 ```
 
----
+The three product Pods share catalog state in PostgreSQL and Redis, rather than maintaining independent inventories. Each PostgreSQL-backed service owns a separate logical database in the same local PostgreSQL instance. MongoDB stores review and notification documents. The diagram combines the two product Service ports into one logical node; see [architecture details](docs/architecture.md) for the private inventory port, payment flow, monitoring and deployment differences.
 
-## Service Interaction Flow
+## Engineering contributions
 
-```mermaid
-sequenceDiagram
-    participant U as Browser
-    participant F as Frontend (Next.js)
-    participant G as Nginx Gateway
-    participant A as Auth Service
-    participant P as Product Service
-    participant O as Order Service
-    participant N as Notification Service
-    participant R as RabbitMQ
+| Phase | Contribution | Verified outcome |
+|---|---|---|
+| [1. Baseline](docs/phase-1-baseline.md) | Stabilized APIs, seed data, validation, demo checkout and regression scripts | 80 products, 8 categories; authentication, catalog, admin, orders and notifications tested |
+| [2. Gateway](docs/phase-2-api-gateway.md) | Nginx reverse proxy, API prefixes, frontend migration | 15 smoke and 41 functional checks via gateway |
+| [3. Scaling](docs/phase-3-horizontal-scaling.md) | Three product replicas, round-robin routing, bounded read recovery | 210/210 catalog requests in final controlled fault trials |
+| [4. Rate limits](docs/phase-4-rate-limiting.md) | Shared API budget and stricter auth POST budget | HTTP 429, recovery and spoofed-header tests passed |
+| [5. Benchmarks](docs/phase-5-performance-benchmarking.md) | Repeatable k6 workload, cache and replica comparisons | 327,744 valid responses in 16 measured trials; zero observed errors |
+| [6. Observability](docs/phase-6-monitoring-observability.md) | Prometheus, Grafana, per-replica metrics, Nginx exporter | Seven Compose scrape targets and dashboard/metric checks passed |
+| [7. Concurrency](docs/phase-7-optimistic-concurrency-control.md) | Version-checked edits, atomic inventory reservation and idempotent release | Six competing orders for two units: two successes, four conflicts, zero remaining stock |
+| [8. Kubernetes](docs/phase-8-kubernetes-deployment.md) | Deployments, Services, probes, PVCs, Jobs, Ingress, Secrets and HPA | 73/73 catalog probes across scaling, Pod replacement and rolling restart; HPA 3 to 5 to 3 |
+| [9. Payments](docs/phase-9-stripe-test-payments.md) | Stripe sandbox Checkout, signed webhooks, payment-aware cancellation and replay protection | 18 unit tests; USD 85.99 test payment; decline, cancellation and four webhook replays verified |
+| [10. Documentation](docs/architecture.md) | Architecture and reproducible portfolio documentation | Phase evidence, diagrams and known limitations recorded |
+| [11. AWS deployment](docs/phase-11-aws-deployment.md) | Ubuntu EC2, isolated Compose configuration and private SSH access | 24 functional API checks, 30/30 catalog requests across three replicas, successful unpaid checkout and notification |
 
-    U->>F: Browse products
-    F->>G: GET /api/catalog/products
-    G->>P: GET /products
-    P-->>G: Product list
-    G-->>F: Product list
-    F-->>U: Render catalog
+## Performance results
 
-    U->>F: Register / Login
-    F->>G: POST /api/auth/register
-    G->>A: POST /register
-    A-->>G: JWT tokens
-    G-->>F: JWT tokens
-    F->>U: Store tokens
+Local Docker Compose catalog-only workload at 30 virtual users. Each row is the mean of two measured trials; p95 is the mean of each trial's p95, not a pooled percentile.
 
-    U->>F: Add to cart
-    F-->>U: Update cart (localStorage)
+| Product replicas | Catalog cache | Successful requests/s | p95 latency |
+|---:|---|---:|---:|
+| 1 | Bypass | 302.04 | 121.56 ms |
+| 3 | Bypass | 669.32 | 92.50 ms |
+| 1 | Warm Redis | 1,742.99 | 23.86 ms |
+| 3 | Warm Redis | 3,517.07 | 13.73 ms |
 
-    U->>F: Checkout
-    F->>G: POST /api/order/orders (JWT)
-    G->>O: POST /orders (JWT)
-    O->>P: Retrieve current price and stock
-    P-->>O: Product data
-    O->>O: Create order (PostgreSQL)
-    Note over O: Demo checkout creates an unpaid order
-    O->>R: Publish order.created
-    O-->>G: Order created
-    G-->>F: Order created
-    R->>N: Consume order.created
-    N->>N: Send local email via MailHog
-    F-->>U: Redirect to order page
-```
+- **2.02x throughput and 42.5% lower p95** when scaling from one to three warm-cache replicas.
+- **5.25x throughput and 85.2% lower p95** with warm Redis versus cache bypass at three replicas.
+- Test environment: one Docker host, 16 available CPUs, approximately 7.57 GiB VM memory; k6 closed workload on four fixed catalog pages. A private benchmark gateway was used; the normal gateway rate limits remained enabled.
+- Separate Kubernetes HPA experiment: 73,274 completed HTTP requests, zero HTTP errors, p95 67.57 ms, approximately 610 completed requests/s. The load generator dropped 70,775 scheduled iterations when it reached its 50-VU ceiling. This is an autoscaling demonstration, not a sustained offered-load capacity claim.
 
----
+[Benchmark methodology](docs/phase-5-performance-benchmarking.md) | [Raw k6 results](benchmarks/results/20261226-010126-matrix-43102e/) | [HPA experiment](docs/phase-8-kubernetes-deployment.md)
 
-## Database Design
+## Technology stack
 
-Each service has its own isolated database (separate PostgreSQL databases and/or MongoDB collections).
+| Layer | Technologies |
+|---|---|
+| Frontend | Next.js, TypeScript, Tailwind CSS, shadcn/ui |
+| Backend | Node.js, Express, TypeScript, JWT, Prisma, Mongoose |
+| Storage | PostgreSQL, MongoDB, Redis |
+| Messaging and payments | RabbitMQ, Stripe Checkout (sandbox), MailHog |
+| Networking and orchestration | Nginx, Docker Compose, Kubernetes, Traefik, Kustomize |
+| Observability and testing | Prometheus, Grafana, k6, PowerShell regression scripts, Node test runner |
+| Upstream integrations | Cloudinary, Resend, GitHub Actions workflows (not part of the verified local deployment) |
 
-```mermaid
-erDiagram
-    User ||--o{ Order : places
-    User {
-        uuid id PK
-        string name
-        string email UK
-        string password
-        enum role
-        string avatar
-        string phone
-        string address
-        datetime createdAt
-        datetime updatedAt
-        string refreshToken
-        string resetToken
-        datetime resetTokenExp
-    }
+## Run locally
 
-    Category ||--o{ Product : contains
-    Category {
-        uuid id PK
-        string name UK
-        string slug UK
-    }
+Run commands in PowerShell from the root of **this extended repository**, with Docker Desktop running in Linux container mode. Do not clone the original upstream repository expecting these additions. Choose one deployment mode at a time.
 
-    Product {
-        uuid id PK
-        string name
-        string slug UK
-        string description
-        float price
-        float comparePrice
-        string[] images
-        int stock
-        bool featured
-        uuid categoryId FK
-        datetime createdAt
-        datetime updatedAt
-    }
+### Option A: Docker Compose (unpaid demo)
 
-    Order ||--o{ OrderItem : includes
-    Order {
-        uuid id PK
-        string userId
-        string customerEmail
-        float total
-        float subtotal
-        float shipping
-        float discount
-        string status
-        string paymentIntentId
-        json shippingAddress
-        string trackingNumber
-        datetime estimatedDelivery
-        datetime paidAt
-        datetime createdAt
-        datetime updatedAt
-    }
+On a fresh installation:
 
-    OrderItem {
-        uuid id PK
-        uuid orderId FK
-        string productId
-        string name
-        float price
-        int quantity
-        string image
-    }
-```
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| **Frontend** | Next.js 14, TypeScript, TailwindCSS, shadcn/ui |
-| **Auth** | Node.js, Express, JWT, bcrypt, Prisma |
-| **Products** | Node.js, Express, Prisma, Mongoose, Redis |
-| **Orders** | Node.js, Express, Prisma, Stripe, RabbitMQ |
-| **Notifications** | Node.js, RabbitMQ, MongoDB, Resend/MailHog |
-| **Databases** | PostgreSQL 16, MongoDB 7, Redis 7 |
-| **Message Broker** | RabbitMQ 3 (Management) |
-| **Containerization** | Docker & Docker Compose |
-| **Email Dev** | MailHog |
-| **CI/CD** | GitHub Actions |
-| **Image Upload** | Cloudinary |
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js 20+
-- Docker & Docker Compose
-- npm or yarn
-
-### Quick Start (Docker)
-
-```bash
-# 1. Clone and enter the project
-git clone https://github.com/andrelima28439/ecommerce-microservices.git
-cd ecommerce-microservices
-
-# 2. Start everything (10 containers)
+```powershell
 docker compose up --build -d
-
-# 3. On a fresh database only, seed sample categories and products
-docker compose exec product-service npm run seed
-
-# 4. Access the platform
-# Open http://localhost:3000 in your browser
+docker compose exec -T product-service npm run seed
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\baseline-smoke.ps1 -ExpectSeed -ViaGateway
 ```
 
-The seed uses upserts: running it again can overwrite matching product prices and stock. Do not run it against a populated database without reviewing the changes first. Creating an ordinary account does not grant administrator access.
+The seed upserts catalog records, including price and stock. Run only on a fresh catalog or after reviewing the changes. Subsequent starts can use `docker compose up -d --no-build`.
 
-### Manual Start (without Docker)
+| Endpoint | Address |
+|---|---|
+| Storefront | http://localhost:3000 |
+| API gateway | http://localhost:8080 |
+| Grafana | http://localhost:3001 |
+| Prometheus | http://localhost:9090 |
+| MailHog | http://localhost:8025 |
 
-Start infrastructure services first (PostgreSQL, MongoDB, Redis, RabbitMQ), then run each service:
+Application backend ports are internal. Some Compose infrastructure ports are published for local development; this configuration is not intended for internet exposure. The default Compose credentials are local-development values only.
 
-```bash
-# Auth Service
-cd auth-service && npm install && cp .env.example .env && npm run dev
+### Option B: Local Kubernetes (Docker Desktop)
 
-# Product Service
-cd product-service && npm install && cp .env.example .env && npm run dev
+Enable Kubernetes using the single-node kubeadm provisioning method. Ensure the `docker-desktop` node is Ready and build the Compose application images from this checkout before the first Kubernetes deployment. The cluster uses those local images rather than a remote registry. Keep the Compose project name `ecommerce-microservices` (the default when the repository directory has that name), because the Kubernetes manifests reference images with that prefix.
 
-# Order Service
-cd order-service && npm install && cp .env.example .env && npm run dev
-
-# Notification Service
-cd notification-service && npm install && cp .env.example .env && npm run dev
-
-# Frontend
-cd frontend && npm install && cp .env.example .env && npm run dev
+```powershell
+kubectl --context docker-desktop get nodes
+docker compose build
+docker compose stop
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase8-deploy.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase8-smoke.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase8-ingress.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase8-monitoring.ps1
 ```
 
----
+Allow several minutes for the first deployment. Kubernetes creates its own persistent storage and seeds its own catalog; Compose data is not migrated or deleted. On an existing healthy deployment, skip initialization and simply restart Docker Desktop if needed, then run the following port forward:
 
-## Services & Ports
-
-| Service | Container | Port | Host Port | Dependencies |
-|---------|-----------|------|-----------|--------------|
-| Frontend | `ecommerce-frontend` | 3000 | 3000 | API gateway |
-| API Gateway | Compose `api-gateway` | 80 | 8080 (loopback) | Auth, Products, Orders |
-| Auth API | `ecommerce-auth` | 3001 | Internal | PostgreSQL |
-| Products API | Compose `product-service` (3 replicas) | 3002 | Internal | PostgreSQL, MongoDB, Redis |
-| Product schema initialization | Compose `product-schema` (one-shot) | - | Internal | PostgreSQL |
-| Orders API | `ecommerce-orders` | 3003 | Internal | PostgreSQL, RabbitMQ |
-| Notifications | `ecommerce-notifications` | — | — | RabbitMQ, MongoDB |
-| PostgreSQL | `ecommerce-postgres` | 5432 | 5433 | — |
-| MongoDB | `ecommerce-mongodb` | 27017 | 27017 | — |
-| Redis | `ecommerce-redis` | 6379 | 6380 | — |
-| RabbitMQ | `ecommerce-rabbitmq` | 5672 / 15672 | 5672 / 15672 | — |
-| MailHog | `ecommerce-mailhog` | 1025 / 8025 | 1025 / 8025 | — |
-
----
-
-## Environment Variables
-
-### Auth Service
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DATABASE_URL` | `postgresql://ecommerce:ecommerce123@postgres:5432/ecommerce_auth` | PostgreSQL connection |
-| `JWT_SECRET` | `super-secret-jwt-key-change-in-production` | JWT signing key |
-| `JWT_REFRESH_SECRET` | `super-secret-refresh-key-change-in-production` | Refresh token key |
-| `JWT_EXPIRES_IN` | `15m` | Access token TTL |
-| `JWT_REFRESH_EXPIRES_IN` | `7d` | Refresh token TTL |
-| `PORT` | `3001` | Service port |
-| `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
-
-### Product Service
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DATABASE_URL` | `postgresql://.../ecommerce_products` | PostgreSQL for categories/products |
-| `MONGODB_URI` | `mongodb://ecommerce:ecommerce123@mongodb:27017/ecommerce` | MongoDB for reviews/search |
-| `REDIS_URL` | `redis://redis:6379` | Cache |
-| `CLOUDINARY_CLOUD_NAME` | — | Cloudinary name |
-| `CLOUDINARY_API_KEY` | — | Cloudinary API key |
-| `CLOUDINARY_API_SECRET` | — | Cloudinary secret |
-| `JWT_SECRET` | `super-secret-jwt-key-change-in-production` | Token verification |
-| `PORT` | `3002` | Service port |
-| `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
-
-### Order Service
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DATABASE_URL` | `postgresql://.../ecommerce_orders` | PostgreSQL for orders/items |
-| `STRIPE_SECRET_KEY` | `sk_test_placeholder` | Stripe API key |
-| `STRIPE_WEBHOOK_SECRET` | `whsec_placeholder` | Stripe webhook secret |
-| `RABBITMQ_URL` | `amqp://ecommerce:ecommerce123@rabbitmq:5672` | Message broker |
-| `JWT_SECRET` | `super-secret-jwt-key-change-in-production` | Token verification |
-| `PORT` | `3003` | Service port |
-| `FRONTEND_URL` | `http://localhost:3000` | CORS origin |
-
-### Notification Service
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `RABBITMQ_URL` | `amqp://ecommerce:ecommerce123@rabbitmq:5672` | Message broker |
-| `RESEND_API_KEY` | `re_placeholder` | Resend email API key |
-| `MONGODB_URI` | `mongodb://ecommerce:ecommerce123@mongodb:27017/ecommerce` | Notification storage |
-| `FROM_EMAIL` | `noreply@ecommerce.com` | Sender address |
-
----
-
-## API Endpoints
-
-### Auth Service (internal port 3001, gateway prefix `/api/auth`)
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/register` | — | Create account |
-| `POST` | `/login` | — | Login (returns JWT) |
-| `POST` | `/refresh-token` | — | Refresh access token |
-| `GET` | `/me` | Bearer | Get current user |
-| `PUT` | `/profile` | Bearer | Update profile |
-| `POST` | `/forgot-password` | — | Request reset link |
-| `POST` | `/reset-password` | — | Reset with token |
-
-### Product Service (internal port 3002, gateway prefix `/api/catalog`)
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `GET` | `/products` | — | List products (pagination, search, category filter) |
-| `GET` | `/products/:id` | — | Product details |
-| `POST` | `/products` | Admin | Create product |
-| `PUT` | `/products/:id` | Admin | Update product |
-| `DELETE` | `/products/:id` | Admin | Delete product |
-| `POST` | `/products/:id/reviews` | Bearer | Add review |
-| `GET` | `/categories` | — | List categories |
-| `POST` | `/categories` | Admin | Create category |
-
-### Order Service (internal port 3003, gateway prefix `/api/order`)
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/orders` | Bearer | Create order (checkout) |
-| `GET` | `/orders` | Bearer | List user orders |
-| `GET` | `/orders/:id` | Bearer | Order details |
-| `PUT` | `/orders/:id/status` | Admin | Update status |
-| `GET` | `/orders/:id/tracking` | Bearer | Tracking info |
-| `POST` | `/webhook/stripe` | — | Stripe webhook |
-
----
-
-## Frontend Routes
-
-| Path | Description |
-|------|-------------|
-| `/` | Homepage (search, categories, featured products) |
-| `/products` | Full product catalog with filters |
-| `/products/[id]` | Product detail page |
-| `/cart` | Shopping cart |
-| `/checkout` | Checkout (shipping address form) |
-| `/auth/login` | Login page |
-| `/auth/register` | Registration page |
-| `/account` | User profile |
-| `/account/orders` | Order history |
-| `/account/orders/[id]` | Single order detail |
-| `/admin` | Admin dashboard (CRUD products/categories) |
-
----
-
-## Admin Panel
-
-Access at `http://localhost:3000/admin` after logging in with an admin account.
-
-**Default admin credentials:**
-```
-Email:    admin@test.com
-Password: 123456
+```powershell
+kubectl --context docker-desktop -n ecommerce-k8s port-forward svc/ingress-controller 8080:80 --address 127.0.0.1
 ```
 
-The admin panel allows:
-- Create, edit, and delete products
-- Manage categories
-- View all orders
-- Update order status
+Keep the terminal open and visit **http://localhost:8080** (both storefront and API). Ctrl+C ends only that port forward. Read [Phase 8](docs/phase-8-kubernetes-deployment.md) for optional resilience/HPA experiments, Grafana access, and configuration.
 
----
+### Option C: AWS EC2 (private demo deployment)
 
-## Useful Tools
+The same application was deployed on an Ubuntu 24.04 LTS x86-64 EC2 instance (m7i-flex.large, 2 vCPUs, 8 GiB RAM, 40 GiB gp3). The cloud Compose override isolates database and broker ports, uses generated credentials, and keeps the storefront and API accessible only through SSH forwarding. See [Phase 11](docs/phase-11-aws-deployment.md) for deployment commands, verified results and cleanup guidance. No permanent public URL is provided; the AWS Free plan is credit/time limited.
 
-| Tool | URL | Credentials |
-|------|-----|-------------|
-| MailHog | `http://localhost:8025` | — |
-| RabbitMQ Management | `http://localhost:15672` | `ecommerce` / `ecommerce123` |
-| Frontend | `http://localhost:3000` | — |
-| API gateway health | `http://localhost:8080/health` | - |
-| Auth API | `http://localhost:8080/api/auth` | - |
-| Products API | `http://localhost:8080/api/catalog` | - |
-| Orders API | `http://localhost:8080/api/order` | - |
+### Optional: Stripe sandbox checkout
 
----
+Checkout is unpaid demo by default. For sandbox payments, follow [Phase 9](docs/phase-9-stripe-test-payments.md) to configure the Stripe CLI, selected sandbox, and masked secret-key prompt. Keep the Ingress port forward active and run the local signed-webhook listener in another terminal. Never commit or share secret keys.
 
-## Docker Compose Architecture
-
-```mermaid
-graph LR
-    subgraph "Infrastructure Layer"
-        PG[PostgreSQL:5433]
-        MON[MongoDB:27017]
-        RD[Redis:6380]
-        RBT[RabbitMQ:5672]
-        MH[MailHog:8025]
-    end
-
-    subgraph "Application Layer"
-        AUTH[Auth:3001]
-        PROD[Products:3002 x3]
-        ORD[Orders:3003]
-        NOTIF[Notifications]
-    end
-
-    subgraph "Presentation Layer"
-        WEB[Frontend:3000]
-    end
-
-    WEB --> GW[Nginx:8080]
-    GW --> AUTH
-    GW --> PROD
-    GW --> ORD
-    AUTH --> PG
-    PROD --> PG & MON & RD
-    ORD --> PG & RBT
-    RBT --> NOTIF
-    NOTIF --> MON & MH
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase9-configure-stripe.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase8-smoke.ps1 -ExpectStripe
 ```
 
----
+The opt-in patch applies to Kubernetes only; reapplying the base manifests may restore demo mode. Avoid mode changes while test payments are pending.
 
-## Development
+## API entry points
 
-### Prisma Schema Management
+Requests below are relative to the gateway at `http://localhost:8080`.
 
-Each service manages its own PostgreSQL database via Prisma:
+| Method | Public route | Access |
+|---|---|---|
+| GET | /health | Public |
+| POST | /api/auth/register, /api/auth/login | Public |
+| GET | /api/auth/me | JWT |
+| GET | /api/catalog/products, /api/catalog/categories | Public |
+| GET | /api/catalog/products/:id | Public |
+| POST, PUT | /api/catalog/products (PUT includes /:id) | Admin |
+| GET | /api/order/checkout/config | Public |
+| POST, GET | /api/order/orders | JWT |
+| GET | /api/order/orders/:id | Owner/admin |
+| POST | /api/order/orders/:id/payment | Owner, sandbox |
+| POST | /api/order/orders/:id/payment/cancel | Owner, sandbox |
+| POST | /api/order/webhook/stripe | Stripe signature |
 
-```bash
-# After changing a Prisma schema, rebuild:
-docker compose up --build -d <service-name>
+The private inventory listener and metrics listeners are not routed publicly through Nginx. See service route files for the full API.
 
-# Push schema changes directly (inside container):
-docker exec ecommerce-auth npx prisma db push --accept-data-loss
+## Repository map and verification
+
+- `frontend/` - storefront, cart, auth and checkout UI
+- `auth-service/`, `product-service/`, `order-service/`, `notification-service/` - service code and schemas
+- `nginx/`, `docker-compose.yml` - gateway and Compose configuration
+- `k8s/` - deployment, job, ingress, monitoring and HPA manifests
+- `monitoring/` - Grafana dashboard and Prometheus configuration
+- `benchmarks/` - k6 scripts, raw summaries and CSVs
+- `scripts/` - phase-specific deployment and regression utilities
+- `docs/` - architecture, measured evidence, reproduction steps and limitations
+
+For functional regression on Compose in demo mode:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\baseline-functional.ps1 -CreateTestUser -VerifyOrderSafety -VerifyDemoCheckout -VerifyAdmin -ViaGateway
 ```
 
-### Adding a New Service
+This opt-in test creates synthetic users, orders and an out-of-stock product fixture. Use local test data only. See each phase document before running write tests or load experiments.
 
-1. Create a new directory with the service code
-2. Add a `Dockerfile` following the existing patterns
-3. Add the service to `docker-compose.yml`
-4. Expose any necessary ports
+## Known limitations
 
-### Useful Commands
-
-```bash
-# View all container logs (follow)
-docker compose logs -f
-
-# View logs for a specific service
-docker compose logs auth-service
-
-# Rebuild a single service
-docker compose up --build -d order-service
-
-# Reset everything (wipes volumes)
-docker compose down -v && docker compose up --build -d
-
-# Access PostgreSQL
-docker exec -it ecommerce-postgres psql -U ecommerce -d ecommerce_products
-
-# Access MongoDB
-docker exec -it ecommerce-mongodb mongosh -u ecommerce -p ecommerce123
-```
-
----
-
-## Project Structure
-
-```
-ecommerce-microservices/
-├── auth-service/            # Authentication & user management
-│   ├── prisma/             # User/Order schema
-│   ├── src/
-│   │   ├── controllers/    # Route handlers
-│   │   ├── middlewares/     # Auth, error handling
-│   │   ├── routes/         # Express routes
-│   │   ├── utils/          # Logger, etc.
-│   │   └── validators/     # express-validator rules
-│   ├── Dockerfile
-│   └── entrypoint.sh
-│
-├── product-service/         # Product catalog & search
-│   ├── prisma/             # Category/Product schema
-│   ├── src/
-│   │   ├── controllers/
-│   │   ├── middlewares/
-│   │   ├── models/         # Mongoose models (reviews)
-│   │   ├── routes/
-│   │   └── utils/          # Cloudinary, Redis cache
-│   ├── Dockerfile
-│   └── entrypoint.sh
-│
-├── order-service/           # Orders & payments
-│   ├── prisma/             # Order/OrderItem schema
-│   ├── src/
-│   │   ├── controllers/
-│   │   ├── middlewares/
-│   │   ├── routes/
-│   │   └── utils/          # RabbitMQ, Invoice PDF
-│   ├── Dockerfile
-│   └── entrypoint.sh
-│
-├── notification-service/    # Email notifications
-│   ├── src/
-│   │   ├── models/         # Mongoose notification model
-│   │   └── services/       # Email sender
-│   ├── Dockerfile
-│   └── entrypoint.sh
-│
-├── frontend/                # Next.js application
-│   ├── src/
-│   │   ├── app/            # Pages (App Router)
-│   │   ├── components/     # UI components (shadcn)
-│   │   ├── contexts/       # Auth, Cart, Theme
-│   │   ├── lib/            # API clients, utilities
-│   │   └── types/          # TypeScript types
-│   └── Dockerfile
-│
-├── docker-compose.yml       # Master orchestrator
-└── README.md
-```
-
----
-
-## License
-
-MIT
+- Single-node local Kubernetes and single-instance databases/broker: Pod recovery is not multi-node or database high availability.
+- Local port forwards and development secrets; public TLS, production identity/network isolation, backup/restore and multi-client rate limiting behind trusted proxies remain deployment work.
+- Cross-service inventory and order changes have no distributed transaction or automatic crash reconciliation. Separate order-creation requests lack request-level idempotency.
+- RabbitMQ publication is best-effort; no transactional outbox or exactly-once delivery guarantee.
+- Stripe sandbox only: live payments, refunds and durable webhook recovery after listener downtime are not implemented.
+- Benchmarks describe specific local catalog workloads, not production capacity or checkout throughput. EC2 verification covers a private single-host deployment; public HTTPS, multi-node cloud deployment and upstream CI/CD workflows have not been verified.
