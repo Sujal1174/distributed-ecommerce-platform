@@ -1,0 +1,61 @@
+# Apply only on a dedicated cloud VM with fresh volumes.
+# Keep all services private; access UI and API through SSH port forwarding.
+# Requires Docker Compose >= 2.24.4 for !override.
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${CLOUD_POSTGRES_PASSWORD:?Generate cloud credentials first}
+    restart: unless-stopped
+  mongodb:
+    ports: !reset []
+    environment:
+      MONGO_INITDB_ROOT_PASSWORD: ${CLOUD_MONGO_PASSWORD:?Generate cloud credentials first}
+    restart: unless-stopped
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+  rabbitmq:
+    ports: !reset []
+    environment:
+      RABBITMQ_DEFAULT_PASS: ${CLOUD_RABBIT_PASSWORD:?Generate cloud credentials first}
+    restart: unless-stopped
+  mailhog:
+    ports: !override
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+  auth-service:
+    environment:
+      DATABASE_URL: postgresql://ecommerce:${CLOUD_POSTGRES_PASSWORD:?Required}@postgres:5432/ecommerce_auth
+      JWT_SECRET: ${CLOUD_JWT_SECRET:?Required}
+      JWT_REFRESH_SECRET: ${CLOUD_JWT_REFRESH_SECRET:?Required}
+  product-schema:
+    environment:
+      DATABASE_URL: postgresql://ecommerce:${CLOUD_POSTGRES_PASSWORD:?Required}@postgres:5432/ecommerce_products
+  product-service:
+    environment:
+      DATABASE_URL: postgresql://ecommerce:${CLOUD_POSTGRES_PASSWORD:?Required}@postgres:5432/ecommerce_products
+      MONGODB_URI: mongodb://ecommerce:${CLOUD_MONGO_PASSWORD:?Required}@mongodb:27017/ecommerce?authSource=admin
+      JWT_SECRET: ${CLOUD_JWT_SECRET:?Required}
+      INVENTORY_INTERNAL_TOKEN: ${CLOUD_INVENTORY_TOKEN:?Required}
+      CATALOG_CACHE_ENABLED: "true"
+  order-service:
+    environment:
+      DATABASE_URL: postgresql://ecommerce:${CLOUD_POSTGRES_PASSWORD:?Required}@postgres:5432/ecommerce_orders
+      RABBITMQ_URL: amqp://ecommerce:${CLOUD_RABBIT_PASSWORD:?Required}@rabbitmq:5672
+      JWT_SECRET: ${CLOUD_JWT_SECRET:?Required}
+      INVENTORY_INTERNAL_TOKEN: ${CLOUD_INVENTORY_TOKEN:?Required}
+      CHECKOUT_MODE: demo
+      STRIPE_SECRET_KEY: ""
+      STRIPE_WEBHOOK_SECRET: ""
+  notification-service:
+    environment:
+      MONGODB_URI: mongodb://ecommerce:${CLOUD_MONGO_PASSWORD:?Required}@mongodb:27017/ecommerce?authSource=admin
+      RABBITMQ_URL: amqp://ecommerce:${CLOUD_RABBIT_PASSWORD:?Required}@rabbitmq:5672
+      RESEND_API_KEY: ""
+  grafana:
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${CLOUD_GRAFANA_PASSWORD:?Required}
+  frontend:
+    ports: !override
+      - "127.0.0.1:3000:3000"
