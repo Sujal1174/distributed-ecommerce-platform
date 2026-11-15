@@ -1,0 +1,8 @@
+# Opt in only when the private SSH tunnel and Stripe CLI listener are available.
+services:
+  order-service:
+    environment:
+      CHECKOUT_MODE: stripe
+      CHECKOUT_RETURN_URL: http://localhost:3000
+      STRIPE_SECRET_KEY: ${CLOUD_STRIPE_SECRET_KEY:?Configure sandbox credentials first}
+      STRIPE_WEBHOOK_SECRET: ${CLOUD_STRIPE_WEBHOOK_SECRET:?Configure signing secret first}

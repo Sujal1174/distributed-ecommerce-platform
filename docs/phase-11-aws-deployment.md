@@ -122,6 +122,51 @@ These are private single-instance cloud results, not public availability,
 production load testing, TLS or multi-node fault tolerance claims. Stripe
 sandbox checkout remains verified only in the local Kubernetes environment.
 
+## Optional private Stripe sandbox configuration
+
+The cloud overlay defaults to demo mode. An additional opt-in
+`docker-compose.cloud-stripe.yml` overlay enables test-only Stripe checkout
+without rebuilding application images. Keep the SSH tunnel active and use
+the same Stripe CLI sandbox account as the dashboard secret key.
+
+Transfer the overlay and `scripts/cloud-init-stripe.sh` to the corresponding
+paths on EC2. From the Windows repository root, use the masked prompt:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\phase11-configure-cloud-stripe.ps1 -Ec2Host EC2_PUBLIC_IP
+```
+
+This verifies the sandbox account against the Stripe API, obtains the CLI
+signing secret and supplies both credentials via SSH stdin. The EC2 helper
+stores them in an ignored mode-600 `.env.stripe.local` file without printing
+the values or overwriting existing credentials. Do not commit this file.
+
+Keep the Stripe CLI listener running on Windows in another terminal:
+
+```powershell
+stripe listen --events "checkout.session.completed,checkout.session.expired" --forward-to http://127.0.0.1:8080/api/order/webhook/stripe
+```
+
+From the EC2 project root, activate the opt-in configuration:
+
+```bash
+sudo docker compose --env-file .env.cloud.local --env-file .env.stripe.local \
+    -p ecommerce-cloud -f docker-compose.yml -f docker-compose.cloud.yml \
+    -f docker-compose.cloud-stripe.yml up -d --no-deps --no-build order-service
+curl -fsS http://127.0.0.1:8080/api/order/checkout/config
+```
+
+Check that the mode is stripe before attempting a test payment. Browser
+return URLs use localhost:3000 through the tunnel; webhook forwarding uses
+localhost:8080 through the same tunnel. Run only one environment's Stripe
+listener at a time. Finish or explicitly cancel pending sandbox orders before
+stopping the listener or changing configuration.
+
+Verified: Compose overlay validation, PowerShell syntax, sandbox key/account
+authentication and secure EC2 credential transfer. A successful EC2-hosted
+Stripe payment has not been recorded in the verification results; only the
+local Kubernetes sandbox payment and EC2 demo checkout are confirmed.
+
 ## Pause and cleanup
 
 Close the SSH tunnels with Ctrl+C. Exit the Ubuntu shell. Stop the EC2
